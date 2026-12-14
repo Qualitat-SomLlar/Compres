@@ -326,6 +326,22 @@ export function SuperManager() {
                 value={editingEntity.data.code || ''} 
                 onChange={e => setEditingEntity({...editingEntity, data: {...editingEntity.data, code: e.target.value}})}
               />
+              {(editingEntity.type === 'project' || editingEntity.type === 'analyticCode') && (
+                <div className="space-y-1">
+                  <label className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Pressupost anual (€, opcional)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    className="input-field w-full"
+                    placeholder="Sense pressupost assignat"
+                    value={editingEntity.data.budget ?? ''}
+                    onChange={e => setEditingEntity({...editingEntity, data: {...editingEntity.data,
+                      budget: e.target.value === '' ? null : Math.max(0, Number(e.target.value) || 0)}})}
+                  />
+                  <p className="text-[10px] text-slate-500">Es fa servir al panell de control pressupostari (Informes).</p>
+                </div>
+              )}
               {editingEntity.type === 'center' && (
                 <>
                   <input

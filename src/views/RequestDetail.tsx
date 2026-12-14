@@ -27,7 +27,7 @@ import { STATUS_LABELS, getHierarchyRole, normalizeAreaId, CATEGORIES } from '..
 import { User, RequestStatus, AttachmentCategory, PurchaseRequest, Attachment, Quote, ActivityLog, Supplier, RequestComment, RequestItem } from '../types';
 import { RequestItemsSection } from '../components/RequestItemsSection';
 import { THREE_QUOTES_THRESHOLD } from '../constants';
-import { ReceiveItemsModal } from '../components/ReceiveItemsModal';
+import { ReceiveItemsModal, ReceptionEvaluation } from '../components/ReceiveItemsModal';
 import {
   getRequestItems, hasItems, activeItems, isActive, rejectItems, applyReception, getReceiptProgress,
   itemsEstimatedTotal, itemsFinalTotal, getItemSuppliers, normalizeUrl, cleanItemsForSave,
@@ -750,7 +750,7 @@ export default function RequestDetail({ user }: { user: User }) {
   };
 
   // Registre d'una entrega (total o parcial) dels articles comandats
-  const handleConfirmReception = async (receivedNow: Record<string, number>, notes: string) => {
+  const handleConfirmReception = async (receivedNow: Record<string, number>, notes: string, evaluation?: ReceptionEvaluation) => {
     if (!request) return;
     const currentItems = getRequestItems(request);
     const nowIso = new Date().toISOString();
@@ -796,6 +796,26 @@ export default function RequestDetail({ user }: { user: User }) {
         tx.update(requestRef, { ...updateData, updatedAt: nowIso });
       });
       const updatedRequest = { ...request, ...updateData } as PurchaseRequest;
+
+      // Valoració dels proveïdors dels articles rebuts ara (si s'ha puntuat)
+      if (evaluation) {
+        const deliveredSuppliers = new Map<string, string>();
+        activeItems(currentItems)
+          .filter(it => (Number(receivedNow[it.id]) || 0) > 0 && it.supplierId)
+          .forEach(it => deliveredSuppliers.set(it.supplierId!, it.supplierName || ''));
+        if (deliveredSuppliers.size === 0 && request.supplierId) deliveredSuppliers.set(request.supplierId, request.supplierName || '');
+        try {
+          await Promise.all([...deliveredSuppliers].map(([supplierId, supplierName]) =>
+            addDoc(collection(db, 'supplierEvaluations'), {
+              supplierId, supplierName, requestId: request.id, requestCode: request.code || request.id,
+              punctuality: evaluation.punctuality, quality: evaluation.quality, incident: evaluation.incident,
+              comment: evaluation.comment.trim(), userId: user.id, userName: user.name, createdAt: nowIso,
+            })));
+        } catch (evalErr) {
+          console.error("No s'ha pogut desar la valoració del proveïdor:", evalErr);
+          toast.error("La recepció s'ha desat, però no la valoració del proveïdor");
+        }
+      }
 
       if (progress.complete) {
         await notifyInApp('compra_rebuda', updatedRequest);

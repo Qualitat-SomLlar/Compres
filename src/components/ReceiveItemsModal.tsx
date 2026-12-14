@@ -2,16 +2,48 @@ import React, { useState } from 'react';
 import { Truck, Loader2, X } from 'lucide-react';
 import { RequestItem } from '../types';
 import { activeItems } from '../lib/requestItems';
+import { cn } from '../lib/utils';
 
 /**
  * Registre d'una entrega: per a cada article, quantes unitats han arribat ara.
  * Si amb aquesta entrega ja ha arribat tot, la comanda passa a "Rebuda";
  * si no, queda com a rebuda parcialment i es pot registrar una altra entrega més endavant.
  */
+// Valoració opcional del proveïdor en rebre la comanda
+export interface ReceptionEvaluation {
+  punctuality: number;
+  quality: number;
+  incident: boolean;
+  comment: string;
+}
+
+function ScoreSelector({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <div className="space-y-1">
+      <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">{label}</p>
+      <div className="flex gap-1" role="radiogroup" aria-label={label}>
+        {[1, 2, 3, 4, 5].map(n => (
+          <button
+            key={n}
+            type="button"
+            role="radio"
+            aria-checked={value === n}
+            onClick={() => onChange(value === n ? 0 : n)}
+            className={cn('w-9 h-9 rounded-lg text-xs font-black border transition-colors',
+              value >= n ? 'bg-brand-primary text-white border-brand-primary' : 'border-white/10 text-slate-400 hover:text-white')}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ReceiveItemsModal({ items, isProcessing, onSubmit, onClose }: {
   items: RequestItem[];
   isProcessing: boolean;
-  onSubmit: (receivedNow: Record<string, number>, notes: string) => void;
+  onSubmit: (receivedNow: Record<string, number>, notes: string, evaluation?: ReceptionEvaluation) => void;
   onClose: () => void;
 }) {
   const lines = activeItems(items);
@@ -20,6 +52,9 @@ export function ReceiveItemsModal({ items, isProcessing, onSubmit, onClose }: {
     () => Object.fromEntries(lines.map(it => [it.id, remainingOf(it)]))
   );
   const [notes, setNotes] = useState('');
+  const [evaluation, setEvaluation] = useState<ReceptionEvaluation>({ punctuality: 0, quality: 0, incident: false, comment: '' });
+  const suppliers = [...new Set(lines.map(it => it.supplierName).filter(Boolean))];
+  const hasEvaluation = evaluation.punctuality > 0 && evaluation.quality > 0;
 
   const totalNow = Object.values(receivedNow).reduce<number>((a, b) => a + (Number(b) || 0), 0);
   const completesAll = lines.every(it => (Number(receivedNow[it.id]) || 0) >= remainingOf(it));
@@ -41,7 +76,7 @@ export function ReceiveItemsModal({ items, isProcessing, onSubmit, onClose }: {
         </p>
 
         <form
-          onSubmit={e => { e.preventDefault(); onSubmit(receivedNow, notes); }}
+          onSubmit={e => { e.preventDefault(); onSubmit(receivedNow, notes, hasEvaluation ? evaluation : undefined); }}
           className="space-y-4"
         >
           <ul className="rounded-2xl border border-white/5 divide-y divide-white/[0.04]">
@@ -88,6 +123,32 @@ export function ReceiveItemsModal({ items, isProcessing, onSubmit, onClose }: {
               onChange={e => setNotes(e.target.value)}
             />
           </div>
+
+          {suppliers.length > 0 && (
+            <div className="p-4 rounded-2xl border border-white/5 bg-white/[0.02] space-y-3">
+              <p className="text-xs font-bold text-white">
+                Valoració del proveïdor <span className="text-slate-400 font-normal">({suppliers.join(', ')}) · opcional</span>
+              </p>
+              <div className="flex flex-wrap gap-6">
+                <ScoreSelector label="Puntualitat" value={evaluation.punctuality} onChange={v => setEvaluation(p => ({ ...p, punctuality: v }))} />
+                <ScoreSelector label="Qualitat" value={evaluation.quality} onChange={v => setEvaluation(p => ({ ...p, quality: v }))} />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <input type="checkbox" checked={evaluation.incident} onChange={e => setEvaluation(p => ({ ...p, incident: e.target.checked }))} />
+                Hi ha hagut alguna incidència (retard, material defectuós, errors a la factura...)
+              </label>
+              {(evaluation.incident || hasEvaluation) && (
+                <input
+                  className="input-field text-xs"
+                  placeholder="Comentari sobre el proveïdor (opcional)"
+                  maxLength={500}
+                  value={evaluation.comment}
+                  onChange={e => setEvaluation(p => ({ ...p, comment: e.target.value }))}
+                />
+              )}
+              <p className="text-[10px] text-slate-500">Per desar la valoració cal puntuar la puntualitat i la qualitat. Ajuda a mantenir el registre de proveïdors homologats.</p>
+            </div>
+          )}
 
           <p className={completesAll ? 'text-xs text-emerald-400' : 'text-xs text-amber-400'}>
             {completesAll

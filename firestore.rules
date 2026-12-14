@@ -230,8 +230,8 @@ service cloud.firestore {
     }
     function canUpdateRequestAsMember(u, changed, s, t) {
       return (!changed.hasAny(['observations']) || observationsOk()) && (
-        // Comptadors de documents i pressupostos (persones implicades)
-        (changed.hasOnly(['attachmentsCount', 'quotesCount', 'updatedAt']) && canSeeRequestU(u, resource.data))
+        // Comptadors de documents i pressupostos, i marca de recordatori (persones implicades)
+        (changed.hasOnly(['attachmentsCount', 'quotesCount', 'updatedAt', 'lastReminderAt']) && canSeeRequestU(u, resource.data))
         // Edició de l'esborrany o de l'expedient retornat pel sol·licitant
         || (s in ['esborrany', 'retornada'] && t == s && isRequester(resource.data)
             && changed.hasOnly(editableFields()))
@@ -388,6 +388,23 @@ service cloud.firestore {
         && request.resource.data.requestId is string
         && exists(/databases/$(database)/documents/purchaseRequests/$(request.resource.data.requestId));
       allow delete: if isMember() && resource.data.userId == request.auth.uid;
+    }
+
+    // Valoracions de proveïdors: les fa qui rep la comanda, a nom propi; no es modifiquen
+    match /supplierEvaluations/{evaluationId} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && request.resource.data.keys().hasOnly(['supplierId', 'supplierName', 'requestId', 'requestCode', 'punctuality',
+             'quality', 'incident', 'comment', 'userId', 'userName', 'createdAt'])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.punctuality is int && request.resource.data.punctuality >= 1 && request.resource.data.punctuality <= 5
+        && request.resource.data.quality is int && request.resource.data.quality >= 1 && request.resource.data.quality <= 5
+        && request.resource.data.incident is bool
+        && string(request.resource.data.get('comment', '')).size() <= 500
+        && canEvaluate(getUserData(), requestOf(request.resource.data.requestId));
+    }
+    function canEvaluate(u, req) {
+      return req.status in ['comanda_emesa', 'rebuda', 'tancada'] && canSeeRequestU(u, req);
     }
 
     // Suppliers

@@ -47,7 +47,7 @@ export interface EventRecipient {
   email: string;
   userId?: string;
   template: 'task' | 'status';
-  task?: 'approve' | 'emit_order' | 'close_invoice';
+  task?: 'approve' | 'emit_order' | 'close_invoice' | 'receive' | 'amend';
   roleName?: string;
   variant?: 'registered' | 'center' | 'partial';
 }
@@ -305,6 +305,45 @@ export const workflowService = {
    * "Sol·licitant" vol dir qui ha creat la sol·licitud i el tècnic a nom de qui es fa.
    * Si una persona hi surt dues vegades, rep només el primer avís (el que li demana actuar).
    */
+  /**
+   * Qui té ara la tasca d'un expedient (per als recordatoris): les mateixes persones que reben
+   * l'avís de tasca quan l'expedient arriba a la fase, incloent-hi la cobertura.
+   */
+  getTaskRecipients(request: PurchaseRequest, allUsers: User[], centerResponsibleEmails: string[] = []): EventRecipient[] {
+    const active = (allUsers || []).filter(u => u.active !== false);
+    const byEmail = (email: string) => active.find(u => lower(u.email) === lower(email));
+    const out: EventRecipient[] = [];
+    const add = (email: string | undefined, data: Omit<EventRecipient, 'email' | 'userId'>, userId?: string) => {
+      const e = lower(email);
+      if (!e || out.some(r => r.email === e)) return;
+      if ((allUsers || []).some(u => lower(u.email) === e && u.active === false)) return;
+      out.push({ email: e, userId: userId || byEmail(e)?.id, ...data });
+    };
+    switch (request.status) {
+      case 'pendent_coordinacio':
+      case 'pendent_direccio':
+      case 'pendent_finances':
+      case 'aprovada': {
+        const approvers = this.getEligibleApprovers(request, allUsers);
+        const task = request.status === 'aprovada' ? 'emit_order' : 'approve';
+        approvers?.users.forEach(u => add(u.email, { template: 'task', task, roleName: approvers.roleName }, u.id));
+        break;
+      }
+      case 'comanda_emesa':
+        centerResponsibleEmails.forEach(e => add(e, { template: 'task', task: 'receive', roleName: 'Recepció del material' }));
+        break;
+      case 'rebuda':
+        active.filter(u => u.role === 'comptabilitat')
+          .forEach(u => add(u.email, { template: 'task', task: 'close_invoice', roleName: 'Comptabilitat' }, u.id));
+        break;
+      case 'retornada':
+        add(request.createdByUserEmail, { template: 'task', task: 'amend', roleName: 'Sol·licitant' }, request.createdByUserId);
+        add(request.requestingTechnicianEmail, { template: 'task', task: 'amend', roleName: 'Sol·licitant' }, request.requestingTechnicianId);
+        break;
+    }
+    return out;
+  },
+
   getEventRecipients(
     event: WorkflowEvent,
     request: PurchaseRequest,

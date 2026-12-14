@@ -19,6 +19,7 @@ import {
   Link2
 } from 'lucide-react';
 import { useSuppliers } from '../hooks/useSuppliers';
+import { useSupplierEvaluations } from '../hooks/useSupplierEvaluations';
 import { useAuth } from '../contexts/AuthContext';
 import { useRequests } from '../hooks/useRequests';
 import { getSupplierHistory } from '../services/metricsService';
@@ -54,6 +55,7 @@ const StatusBadge = ({ status }: { status: string }) => {
 
 export default function SupplierManager() {
   const { suppliers, loading, addSupplier, updateSupplier, deleteSupplier } = useSuppliers();
+  const { evaluations, scores } = useSupplierEvaluations();
   const [searchTerm, setSearchTerm] = useState('');
   const [isNewSupplierModalOpen, setIsNewSupplierModalOpen] = useState(false);
   const [selectedSupplier, setSelectedSupplier] = useState<Supplier | null>(null);
@@ -321,6 +323,13 @@ export default function SupplierManager() {
                   ? `${historyById.get(supplier.id)!.orderCount} comandes · ${formatEuros(historyById.get(supplier.id)!.totalSpent)} · última ${formatDate(historyById.get(supplier.id)!.lastOrderAt)}`
                   : 'Sense comandes'}
               </p>
+              {scores.get(supplier.id) && (
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Valoració en rebre: puntualitat <strong className="text-white">{scores.get(supplier.id)!.punctuality}/5</strong> · qualitat <strong className="text-white">{scores.get(supplier.id)!.quality}/5</strong>
+                  <span className="text-slate-500"> ({scores.get(supplier.id)!.count})</span>
+                  {scores.get(supplier.id)!.incidents > 0 && <span className="text-amber-400"> · {scores.get(supplier.id)!.incidents} incidències</span>}
+                </p>
+              )}
             </div>
 
             <button 
@@ -430,6 +439,36 @@ export default function SupplierManager() {
                 </div>
               </div>
               
+              {/* Valoracions fetes en rebre les comandes */}
+              {(() => {
+                const score = scores.get(selectedSupplier.id);
+                const latest = evaluations.filter(e => e.supplierId === selectedSupplier.id).slice(0, 5);
+                return (
+                  <div className="p-4 bg-white/[0.02] rounded-xl border border-white/5 space-y-2">
+                    <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Valoració en rebre les comandes</p>
+                    {score ? (
+                      <>
+                        <p className="text-sm text-white">
+                          Puntualitat <strong>{score.punctuality}/5</strong> · Qualitat <strong>{score.quality}/5</strong>
+                          <span className="text-slate-400 text-xs"> · {score.count} valoracions{score.incidents > 0 ? ` · ${score.incidents} amb incidència` : ''}</span>
+                        </p>
+                        <ul className="space-y-1">
+                          {latest.map(e => (
+                            <li key={e.id} className="text-[11px] text-slate-400">
+                              {new Date(e.createdAt).toLocaleDateString('ca-ES')} · {e.requestCode} · P {e.punctuality}/5 · Q {e.quality}/5
+                              {e.incident && <span className="text-amber-400"> · incidència</span>}
+                              {e.comment ? ` — ${e.comment}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : (
+                      <p className="text-xs text-slate-500">Encara no té valoracions. Es fan en confirmar la recepció d'una comanda.</p>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-3 gap-4 p-4 bg-white/[0.02] rounded-xl border border-white/5">
                 <div>
                   <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Categoria</p>

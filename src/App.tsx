@@ -1,4 +1,4 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import { 
   LayoutDashboard, 
@@ -43,6 +43,10 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { User } from './types';
 import { workflowService } from './services/workflowService';
+import { runReminders } from './services/reminderService';
+import { useRequests } from './hooks/useRequests';
+import { useUsers } from './hooks/useUsers';
+import { useCenters } from './hooks/useCenters';
 import { cn } from './lib/utils';
 
 const SidebarItem = ({ to, icon: Icon, label, active, onClick, collapsed }: { to: string, icon: React.ElementType, label: string, active?: boolean, onClick?: () => void, collapsed?: boolean }) => (
@@ -68,6 +72,20 @@ const ProtectedAdminRoute = ({ user, children }: { user: User, children: React.R
     return <Navigate to="/" replace />;
   }
   return <>{children}</>;
+};
+
+// Recordatoris cada 5 dies a qui té la tasca d'un expedient (com a molt una vegada al dia per navegador)
+const RemindersRunner = ({ user }: { user: User }) => {
+  const { requests, loading: loadingRequests } = useRequests();
+  const { users, loading: loadingUsers } = useUsers();
+  const { centers, loading: loadingCenters } = useCenters();
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current || loadingRequests || loadingUsers || loadingCenters || requests.length === 0) return;
+    started.current = true;
+    runReminders(requests, users, centers, user).catch(err => console.warn('Recordatoris:', err));
+  }, [loadingRequests, loadingUsers, loadingCenters, requests, users, centers, user]);
+  return null;
 };
 
 const AppLayout = ({ children, user }: { children: React.ReactNode, user: User }) => {
@@ -356,6 +374,7 @@ function AppContent() {
 
   return (
     <Router>
+      <RemindersRunner user={user} />
       <AppLayout user={user}>
         <Suspense fallback={<ViewLoader />}>
         <Routes>

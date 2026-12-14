@@ -14,6 +14,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import StatusBadge from '../components/StatusBadge';
+import { BudgetPanel } from '../components/BudgetPanel';
 import { STATUS_LABELS, CATEGORIES, getAreaName as fallbackGetAreaName, normalizeAreaId } from '../constants';
 import { cn } from '../lib/utils';
 import { importExportService } from '../services/importExportService';
@@ -171,6 +172,9 @@ export default function Reports() {
           </div>
         ))}
       </div>
+
+      {/* Control pressupostari per àrea, projecte i codi analític */}
+      <BudgetPanel requests={requests} getAreaName={getAreaName} />
 
       {/* Filters & Table */}
       <div className="card">

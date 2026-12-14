@@ -6,6 +6,9 @@ import { hasItems, lineEstimated, lineFinal } from '../lib/requestItems';
 
 const GOOGLE_SCRIPT_WEBHOOK_URL = import.meta.env.VITE_GOOGLE_SCRIPT_WEBHOOK_URL || 'https://script.google.com/macros/s/AKfycbx9_0gwoVDMUz65D3tW0nqp5RoAbs7VaqcPMonWhNqTgME9iUOwyrpOBZQg19Qn3gKj3Q/exec'; 
 
+// Tasques que pot demanar un correu (circuit i recordatoris)
+export type EmailTask = 'approve' | 'emit_order' | 'close_invoice' | 'receive' | 'amend';
+
 export interface WorkerWelcomePayload {
   name: string;
   email: string;
@@ -344,8 +347,10 @@ export const emailService = {
     extraData?: {
       actorName?: string;
       comment?: string;
-      task?: 'approve' | 'emit_order' | 'close_invoice';
+      task?: EmailTask;
       eventKey?: string;
+      // Recordatori: dies que fa que l'expedient espera aquesta tasca
+      reminderDays?: number;
     }
   ) {
     const platformUrl = getPlatformUrl(customAppUrl);
@@ -392,9 +397,40 @@ export const emailService = {
         button: 'Conformar Factura i Tancar',
         statusLabel: 'Rebuda: pendent de conformitat de factura',
       },
+      receive: {
+        subjectPrefix: 'Confirmar Recepció',
+        badge: 'RECEPCIÓ DEL MATERIAL',
+        title: 'Comanda Emesa: cal confirmar la recepció',
+        subtitle: `Tasca assignada a ${approverRoleName}`,
+        intro: `S'ha emès la comanda de l'expedient <strong>${escapeHtml(requestCode)}</strong>. Quan arribi el material o es completi el servei, cal confirmar-ne la recepció:`,
+        plainIntro: `S'ha emès la comanda i cal confirmar la recepció del material quan arribi (${approverRoleName}).`,
+        phase: `4. Recepció (${approverRoleName})`,
+        nextStep: 'fes clic al botó inferior per registrar les unitats rebudes (també es poden registrar entregues parcials).',
+        button: 'Confirmar la Recepció',
+        statusLabel: 'Comanda emesa: pendent de recepció',
+      },
+      amend: {
+        subjectPrefix: 'Esmenar Sol·licitud',
+        badge: 'ESMENA PENDENT',
+        title: 'Sol·licitud retornada: cal esmenar-la',
+        subtitle: 'Tasca de la persona sol·licitant',
+        intro: `La sol·licitud <strong>${escapeHtml(requestCode)}</strong> es va retornar per esmena i encara no s'ha tornat a enviar:`,
+        plainIntro: `La sol·licitud es va retornar per esmena i encara no s'ha tornat a enviar.`,
+        phase: '1. Sol·licitud (esmena)',
+        nextStep: "fes clic al botó inferior per editar-la i tornar-la a enviar, o rebutja-la si ja no cal.",
+        button: 'Esmenar la Sol·licitud',
+        statusLabel: 'Retornada per esmena',
+      },
     }[extraData?.task || 'approve'];
 
-    const subject = `🔔 [Acció Requerida] ${copy.subjectPrefix}: ${requestCode} - ${request.itemDescription}`;
+    const reminderPrefix = extraData?.reminderDays
+      ? `⏰ [Recordatori · fa ${extraData.reminderDays} dies] `
+      : '🔔 [Acció Requerida] ';
+    const subject = `${reminderPrefix}${copy.subjectPrefix}: ${requestCode} - ${request.itemDescription}`;
+    if (extraData?.reminderDays) {
+      copy.intro = `<strong>Recordatori:</strong> aquesta tasca espera des de fa ${extraData.reminderDays} dies. ${copy.intro}`;
+      copy.plainIntro = `Recordatori: aquesta tasca espera des de fa ${extraData.reminderDays} dies. ${copy.plainIntro}`;
+    }
 
     const plainTextBody = `Hola,\n\n` +
       `${copy.plainIntro}\n\n` +

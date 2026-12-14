@@ -333,3 +333,20 @@ test('receptionEmails: centre de recepció (o de destí) i persona receptora', (
   );
   assert.deepEqual(receptionEmails({ receiverEmail: 'OFI@somllar.cat', deliveryCenterId: 'ofi' }, centers), ['ofi@somllar.cat']);
 });
+
+test('getTaskRecipients (recordatoris): qui té la tasca a cada fase', () => {
+  const users = [
+    makeUser('coordinacio', 'tics', 'c1'),
+    makeUser('admin_compres', 'admin_finances', 'a1'),
+    makeUser('comptabilitat', 'admin_finances', 'k1'),
+  ];
+  const ids = (status: RequestStatus, emails: string[] = []) =>
+    workflowService.getTaskRecipients(makeRequest(status, { createdByUserEmail: 'creador@somllar.cat', requestingTechnicianEmail: 'tecnic1@somllar.cat' }), users, emails)
+      .map(r => `${r.email}:${r.task}`);
+  assert.deepEqual(ids('pendent_coordinacio'), ['c1@somllar.cat:approve']);
+  assert.deepEqual(ids('aprovada'), ['a1@somllar.cat:emit_order']);
+  assert.deepEqual(ids('comanda_emesa', ['centre@somllar.cat']), ['centre@somllar.cat:receive']);
+  assert.deepEqual(ids('rebuda'), ['k1@somllar.cat:close_invoice']);
+  assert.deepEqual(ids('retornada'), ['creador@somllar.cat:amend', 'tecnic1@somllar.cat:amend']);
+  assert.deepEqual(ids('tancada'), []);
+});

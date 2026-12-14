@@ -181,6 +181,7 @@ export interface PurchaseRequest {
   rejectedAt?: string;
 
   orderIssuedAt?: string;
+  lastReminderAt?: string; // Últim recordatori automàtic enviat a qui té la tasca
   receivedAt?: string;
   invoiceValidatedAt?: string;
   closedAt?: string;
@@ -288,6 +289,22 @@ export interface Quote {
   isSelected: boolean;
 }
 
+// Valoració d'un proveïdor feta en rebre una comanda (puntuacions de l'1 al 5)
+export interface SupplierEvaluation {
+  id: string;
+  supplierId: string;
+  supplierName: string;
+  requestId: string;
+  requestCode?: string;
+  punctuality: number;
+  quality: number;
+  incident: boolean;
+  comment?: string;
+  userId: string;
+  userName: string;
+  createdAt: string;
+}
+
 export interface DestinationCenter {
   id: string;
   code: string;
@@ -311,6 +328,7 @@ export interface AnalyticCode {
   projectId: string;
   area: string;
   active: boolean;
+  budget?: number | null; // Pressupost anual (€) per al control pressupostari
   createdAt: string;
   updatedAt: string;
 }
@@ -320,6 +338,7 @@ export interface Project {
   name: string;
   code: string;
   active: boolean;
+  budget?: number | null; // Pressupost anual (€) per al control pressupostari
 }
 
 export interface ImportJob {

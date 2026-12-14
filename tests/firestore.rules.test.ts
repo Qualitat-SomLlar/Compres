@@ -604,3 +604,28 @@ describe('notificacions i registre d\'activitat', () => {
       { userId: 'tecnic1', userEmail: 'tecnic1@somllar.cat', userName: 'Tècnic', type: 'x', createdAt: 't' }));
   });
 });
+
+describe('valoracions de proveïdors i recordatoris', () => {
+  const evaluation = (extra: Record<string, unknown> = {}) => ({
+    supplierId: 's1', supplierName: 'P', requestId: 'r1', requestCode: 'PR-1', punctuality: 4, quality: 5,
+    incident: false, comment: '', userId: 'tecnic1', userName: 'T', createdAt: 't', ...extra,
+  });
+  test('qui hi està implicat valora el proveïdor en rebre; ningú no la modifica', async () => {
+    await seed('rebuda');
+    await assertSucceeds(setDoc(doc(asUser('tecnic1'), 'supplierEvaluations', 'e1'), evaluation()));
+    await assertFails(updateDoc(doc(asUser('tecnic1'), 'supplierEvaluations', 'e1'), { quality: 1 }));
+  });
+  test('puntuacions fora de rang, a nom d\'altri o abans de la comanda no', async () => {
+    await seed('rebuda');
+    await assertFails(setDoc(doc(asUser('tecnic1'), 'supplierEvaluations', 'e2'), evaluation({ quality: 9 })));
+    await assertFails(setDoc(doc(asUser('tecnic1'), 'supplierEvaluations', 'e3'), evaluation({ userId: 'altre' })));
+    await assertFails(setDoc(doc(asUser('altre'), 'supplierEvaluations', 'e4'), evaluation({ userId: 'altre' })));
+    await seed('pendent_coordinacio');
+    await assertFails(setDoc(doc(asUser('tecnic1'), 'supplierEvaluations', 'e5'), evaluation()));
+  });
+  test('qui hi està implicat pot marcar el recordatori sense tocar res més', async () => {
+    await seed('pendent_coordinacio');
+    await assertSucceeds(updateDoc(doc(asUser('coordTics'), 'purchaseRequests', 'r1'), { lastReminderAt: 't9' }));
+    await assertFails(updateDoc(doc(asUser('altre'), 'purchaseRequests', 'r1'), { lastReminderAt: 't9' }));
+  });
+});
