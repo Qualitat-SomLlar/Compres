@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Users, GitMerge, Bell, FileSpreadsheet, Settings, ShieldCheck, Building2, Wrench } from 'lucide-react';
+import { Users, GitMerge, Bell, FileSpreadsheet, Settings, ShieldCheck, Building2, Wrench, Network } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { TabButton } from './TabButton';
 import { UsersManager } from './UsersManager';
@@ -10,8 +10,9 @@ import { NotificationsManager } from './NotificationsManager';
 import { ImportsManager } from './ImportsManager';
 import { SuperManager } from './SuperManager';
 import { DataMaintenance } from './DataMaintenance';
+import { OrgChart } from './OrgChart';
 
-type AdminTab = 'users' | 'areas' | 'hierarchy' | 'flows' | 'notifications' | 'imports' | 'super' | 'maintenance';
+type AdminTab = 'users' | 'orgchart' | 'areas' | 'hierarchy' | 'flows' | 'notifications' | 'imports' | 'super' | 'maintenance';
 
 export default function AdminPanel() {
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
@@ -20,6 +21,8 @@ export default function AdminPanel() {
     switch (activeTab) {
       case 'users':
         return <UsersManager />;
+      case 'orgchart':
+        return <OrgChart />;
       case 'areas':
         return <AreasManager />;
       case 'hierarchy':
@@ -61,6 +64,12 @@ export default function AdminPanel() {
             onClick={() => setActiveTab('users')} 
             icon={<Users size={16} />}
             label="Treballadors"
+          />
+          <TabButton 
+            active={activeTab === 'orgchart'} 
+            onClick={() => setActiveTab('orgchart')} 
+            icon={<Network size={16} />}
+            label="Organigrama"
           />
           <TabButton 
             active={activeTab === 'areas'} 
