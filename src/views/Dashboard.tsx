@@ -32,6 +32,7 @@ import { useRequests } from '../hooks/useRequests';
 import { useSuppliers } from '../hooks/useSuppliers';
 import { useAreas } from '../hooks/useAreas';
 import { useCenters } from '../hooks/useCenters';
+import { useUsers } from '../hooks/useUsers';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import StatusBadge from '../components/StatusBadge';
@@ -131,6 +132,7 @@ export default function Dashboard() {
   const { suppliers } = useSuppliers();
   const { areas, getAreaName } = useAreas();
   const { centers } = useCenters();
+  const { users } = useUsers();
   const { user } = useAuth();
   const { theme } = useTheme();
 
@@ -163,9 +165,9 @@ export default function Dashboard() {
   const myTasks = useMemo(() => {
     if (!user) return [];
     return allRequests
-      .filter(r => workflowService.isTaskOwner(user, r, receptionEmails(r, centers)))
+      .filter(r => workflowService.isTaskOwner(user, r, receptionEmails(r, centers), users))
       .sort((a, b) => new Date(a.updatedAt || 0).getTime() - new Date(b.updatedAt || 0).getTime());
-  }, [allRequests, user, centers]);
+  }, [allRequests, user, centers, users]);
 
   const phaseDurations = useMemo(() => averagePhaseDurations(requests), [requests]);
   const leadTimes = useMemo(() => averageLeadTimes(requests), [requests]);

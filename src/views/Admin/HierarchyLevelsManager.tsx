@@ -5,6 +5,14 @@ import { useHierarchyLevels } from '../../hooks/useHierarchyLevels';
 import toast from 'react-hot-toast';
 import { cn } from '../../lib/utils';
 import { HierarchyRoleConfig } from '../../types';
+import { HIERARCHY_ROLES } from '../../constants';
+
+// Claus dels nivells de sèrie: no es poden eliminar (es restauren automàticament)
+const BUILT_IN_KEYS = HIERARCHY_ROLES.map(r => r.key);
+// Números de nivell que atorguen permisos a les regles de seguretat: només els poden fer servir els nivells de sèrie que els tenen
+const RESERVED_LEVELS = [4, 5, 6, 99];
+const isReservedLevelAllowed = (level: number, key: string) =>
+  !RESERVED_LEVELS.includes(level) || HIERARCHY_ROLES.some(r => r.level === level && r.key === key);
 
 export function HierarchyLevelsManager() {
   const { hierarchyLevels, loading, addHierarchyLevel, updateHierarchyLevel, deleteHierarchyLevel, getHierarchyRole: dynamicGetHierarchyRole } = useHierarchyLevels();
@@ -24,7 +32,7 @@ export function HierarchyLevelsManager() {
     { label: 'Blau (Tècnic)', value: 'bg-blue-500/10 text-blue-400 border-blue-500/20' },
     { label: 'Ambre (Coordinació)', value: 'bg-amber-500/10 text-amber-400 border-amber-500/20' },
     { label: 'Taronja (Direcció Àrea)', value: 'bg-orange-500/10 text-orange-400 border-orange-500/20' },
-    { label: 'Purpra (Finances)', value: 'bg-purple-500/10 text-purple-400 border-purple-500/20' },
+    { label: 'Porpra (Finances)', value: 'bg-purple-500/10 text-purple-400 border-purple-500/20' },
     { label: 'Cian (Compres / Operacions)', value: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20' },
     { label: 'Teal (Comptabilitat)', value: 'bg-teal-500/10 text-teal-400 border-teal-500/20' },
     { label: 'Maragda (Gerència)', value: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' },
@@ -54,7 +62,6 @@ export function HierarchyLevelsManager() {
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setIsSaving(true);
     const formData = new FormData(e.currentTarget);
     const code = (formData.get('code') as string).trim();
     const level = Number(formData.get('level')) || 1;
@@ -64,7 +71,20 @@ export function HierarchyLevelsManager() {
     const description = (formData.get('description') as string).trim();
     const badgeColor = modalColor;
     const active = formData.get('active') === 'on';
+    const targetKey = selectedLevel
+      ? selectedLevel.key
+      : ((formData.get('key') as string)?.trim() || label.toLowerCase().replace(/[^a-z0-9]/g, '_'));
 
+    if (!isReservedLevelAllowed(level, targetKey)) {
+      const owners = HIERARCHY_ROLES.filter(r => r.level === level).map(r => r.label).join(', ');
+      toast.error(
+        `El nivell numèric ${level} està reservat per a ${owners}: atorga permisos especials a les regles de seguretat. Tria un altre número (p. ex. 1, 2, 3 o un nivell intermedi com 7).`,
+        { duration: 8000 }
+      );
+      return;
+    }
+
+    setIsSaving(true);
     try {
       if (selectedLevel) {
         const idOrKey = selectedLevel.id || selectedLevel.key;
@@ -80,9 +100,8 @@ export function HierarchyLevelsManager() {
         });
         toast.success("Nivell jeràrquic actualitzat correctament");
       } else {
-        const key = (formData.get('key') as string)?.trim() || label.toLowerCase().replace(/[^a-z0-9]/g, '_');
         await addHierarchyLevel({
-          key,
+          key: targetKey,
           code,
           level,
           label,
@@ -97,17 +116,21 @@ export function HierarchyLevelsManager() {
       setIsModalOpen(false);
     } catch (err) {
       console.error(err);
-      toast.error("Error al desar el nivell jeràrquic");
+      toast.error("Error en desar el nivell jeràrquic");
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleDelete = async (lvl: HierarchyRoleConfig) => {
+    if (BUILT_IN_KEYS.includes(lvl.key)) {
+      toast.error(`«${lvl.label}» és un nivell de sèrie del circuit i no es pot eliminar (es restaura automàticament). Pots editar-ne el títol, la descripció o el color.`, { duration: 7000 });
+      return;
+    }
     const assignedUsers = users.filter(u => (u.hierarchyLevel || dynamicGetHierarchyRole(u.role).level) === lvl.level);
     if (assignedUsers.length > 0) {
       const confirmed = confirm(
-        `Atenció: Hi ha ${assignedUsers.length} treballador(s) amb el nivell "${lvl.label}" (${lvl.code}). Si l'elimines, caldrà reassignar el seu nivell jeràrquic. Segur que vols eliminar-lo?`
+        `Atenció: hi ha ${assignedUsers.length} persones amb el nivell "${lvl.label}" (${lvl.code}). Si l'elimines, caldrà reassignar-los el nivell jeràrquic. Segur que vols eliminar-lo?`
       );
       if (!confirmed) return;
     } else {
@@ -195,7 +218,7 @@ export function HierarchyLevelsManager() {
               <th className="pb-4 text-center">Esglaó (Nivell)</th>
               <th className="pb-4">Àmbit de Signatura</th>
               <th className="pb-4">Potestat en el Circuit</th>
-              <th className="pb-4 text-center">Treballadors</th>
+              <th className="pb-4 text-center">Persones</th>
               <th className="pb-4 text-right">Accions</th>
             </tr>
           </thead>
@@ -254,7 +277,7 @@ export function HierarchyLevelsManager() {
                       </span>
                     </td>
                     <td className="py-4 text-right">
-                      <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="flex items-center justify-end gap-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                         <button 
                           onClick={() => { setSelectedLevel(lvl); setIsModalOpen(true); }}
                           className="p-2 hover:bg-white/5 rounded-lg text-slate-400 hover:text-brand-primary transition-colors"
@@ -327,7 +350,7 @@ export function HierarchyLevelsManager() {
                     className="input-field text-xs font-mono font-bold" 
                     placeholder="1 (Tècnic), 2 (Coord), 3 (Dir), 4 (Finances)..." 
                   />
-                  <p className="text-[9px] text-slate-500 italic">Determina l'ordre al flux (99 per a Superadmin)</p>
+                  <p className="text-[9px] text-slate-500 italic">Determina l'ordre al flux. Els nivells 4, 5, 6 i 99 estan reservats als nivells de sèrie.</p>
                 </div>
               </div>
 

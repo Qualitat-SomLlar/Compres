@@ -12,7 +12,11 @@ import { User, ActivityLog } from '../../types';
 import { useCenters } from '../../hooks/useCenters';
 import { useAnalyticCodes } from '../../hooks/useAnalyticCodes';
 import { useSuppliers } from '../../hooks/useSuppliers';
+import { useRequests } from '../../hooks/useRequests';
 import { EmailLogViewer } from './EmailLogViewer';
+
+// Estats en què una sol·licitud ja no depèn del centre (es pot eliminar el centre)
+const CLOSED_REQUEST_STATUSES = ['tancada', 'rebutjada'];
 
 export function SuperManager() {
   const [subTab, setSubTab] = useState<'activity' | 'emails' | 'entities'>('activity');
@@ -22,6 +26,7 @@ export function SuperManager() {
   const { centers, addCenter, updateCenter, deleteCenter } = useCenters();
   const { analyticCodes, addAnalyticCode, updateAnalyticCode, deleteAnalyticCode } = useAnalyticCodes();
   const { suppliers, addSupplier, updateSupplier, deleteSupplier } = useSuppliers();
+  const { requests, loading: requestsLoading } = useRequests();
 
   const [editingEntity, setEditingEntity] = useState<{type: string, id?: string, data: any} | null>(null);
   const [responsibleSearch, setResponsibleSearch] = useState('');
@@ -43,8 +48,40 @@ export function SuperManager() {
       );
       toast.success("Rol d'usuari actualitzat");
     } catch (err) {
-      toast.error("Error al carviar el rol");
+      toast.error("Error en canviar el rol");
     }
+  };
+
+  /** Demana confirmació, elimina i informa del resultat amb un avís. */
+  const confirmAndDelete = async (entityLabel: string, displayName: string, action: () => Promise<void>) => {
+    if (!window.confirm(`Vols eliminar definitivament ${entityLabel} «${displayName}»? Aquesta acció no es pot desfer.`)) return;
+    try {
+      await action();
+      toast.success(`S'ha eliminat ${entityLabel} «${displayName}».`);
+    } catch (err) {
+      console.error(`Error eliminant ${entityLabel}:`, err);
+      toast.error(`Error en eliminar ${entityLabel}. Comprova els permisos i torna-ho a provar.`);
+    }
+  };
+
+  const handleDeleteCenter = async (center: { id: string; name: string; code?: string }) => {
+    if (requestsLoading) {
+      toast.error('Encara s\'estan carregant les sol·licituds. Torna-ho a provar en uns segons.');
+      return;
+    }
+    const linkedRequests = requests.filter(r =>
+      !CLOSED_REQUEST_STATUSES.includes(r.status) &&
+      (r.destinationCenterId === center.id || r.deliveryCenterId === center.id)
+    );
+    if (linkedRequests.length > 0) {
+      const codes = linkedRequests.slice(0, 5).map(r => r.code || r.id).join(', ');
+      toast.error(
+        `No es pot eliminar el centre «${center.name}»: hi ha ${linkedRequests.length} sol·licituds obertes que el fan servir (${codes}${linkedRequests.length > 5 ? '...' : ''}). Desactiva'l en lloc d'eliminar-lo.`,
+        { duration: 8000 }
+      );
+      return;
+    }
+    await confirmAndDelete('el centre', center.name || center.code || center.id, () => deleteCenter(center.id));
   };
 
   const saveEntity = async () => {
@@ -71,7 +108,8 @@ export function SuperManager() {
       toast.success(`${type} desat correctament`);
       setEditingEntity(null);
     } catch (err) {
-      toast.error("Error al desar");
+      console.error(err);
+      toast.error("Error en desar");
     }
   };
 
@@ -155,9 +193,9 @@ export function SuperManager() {
                     <p className="text-xs font-bold text-white">{p.name}</p>
                     <p className="text-[10px] text-slate-500 uppercase font-black">{p.code}</p>
                   </div>
-                  <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                     <button onClick={() => setEditingEntity({type: 'project', id: p.id, data: p})} className="p-2 hover:bg-white/5 rounded-lg text-slate-400"><Edit2 size={12}/></button>
-                    <button onClick={() => deleteProject(p.id)} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500"><Trash2 size={12}/></button>
+                    <button onClick={() => confirmAndDelete('el projecte', p.name || p.code || p.id, () => deleteProject(p.id))} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500" aria-label={`Eliminar el projecte ${p.name}`} title="Eliminar"><Trash2 size={12}/></button>
                   </div>
                 </div>
               ))}
@@ -182,9 +220,9 @@ export function SuperManager() {
                       <p className="text-[10px] text-amber-400">Sense responsable de recepció</p>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                     <button onClick={() => setEditingEntity({type: 'center', id: c.id, data: c})} className="p-2 hover:bg-white/5 rounded-lg text-slate-400"><Edit2 size={12}/></button>
-                    <button onClick={() => deleteCenter(c.id)} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500"><Trash2 size={12}/></button>
+                    <button onClick={() => handleDeleteCenter(c)} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500" aria-label={`Eliminar el centre ${c.name}`} title="Eliminar"><Trash2 size={12}/></button>
                   </div>
                 </div>
               ))}
@@ -204,9 +242,9 @@ export function SuperManager() {
                     <p className="text-xs font-bold text-white">{ac.description || ac.code}</p>
                     <p className="text-[10px] text-slate-500 uppercase font-black">{ac.code}</p>
                   </div>
-                  <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                     <button onClick={() => setEditingEntity({type: 'analyticCode', id: ac.id, data: ac})} className="p-2 hover:bg-white/5 rounded-lg text-slate-400"><Edit2 size={12}/></button>
-                    <button onClick={() => deleteAnalyticCode(ac.id)} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500"><Trash2 size={12}/></button>
+                    <button onClick={() => confirmAndDelete('el codi analític', ac.code || ac.description || ac.id, () => deleteAnalyticCode(ac.id))} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500" aria-label={`Eliminar el codi analític ${ac.code}`} title="Eliminar"><Trash2 size={12}/></button>
                   </div>
                 </div>
               ))}
@@ -226,9 +264,9 @@ export function SuperManager() {
                     <p className="text-xs font-bold text-white">{s.name}</p>
                     <p className="text-[10px] text-slate-500 uppercase font-black">{s.nif}</p>
                   </div>
-                  <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <div className="flex items-center gap-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                     <button onClick={() => setEditingEntity({type: 'supplier', id: s.id, data: s})} className="p-2 hover:bg-white/5 rounded-lg text-slate-400"><Edit2 size={12}/></button>
-                    <button onClick={() => deleteSupplier(s.id)} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500"><Trash2 size={12}/></button>
+                    <button onClick={() => confirmAndDelete('el proveïdor', s.name || s.nif || s.id, () => deleteSupplier(s.id))} className="p-2 hover:bg-white/5 rounded-lg text-red-500/50 hover:text-red-500" aria-label={`Eliminar el proveïdor ${s.name}`} title="Eliminar"><Trash2 size={12}/></button>
                   </div>
                 </div>
               ))}

@@ -157,11 +157,12 @@ export const normalizeAreaId = (areaId?: string): string => {
   if (!areaId) return 'social';
   const id = areaId.toLowerCase().trim();
   if (id === 'tics' || id === 'it' || id === 'tic' || id === 'sistemes' || id.includes('digitalitzaci')) return 'tics';
-  if (id === 'social' || id === 'area_social' || id.includes('social')) return 'social';
+  // Només àlies exactes: amb includes() àrees com «habitatge_social» o «tecnologia» es reassignaven
+  if (id === 'social' || id === 'area_social' || id === 'àrea_social' || id === 'area social') return 'social';
   if (id === 'admin' || id === 'admin_finances' || id === 'finances' || id === 'administracio') return 'admin_finances';
   if (id === 'habitatge') return 'habitatge';
   if (id === 'comunicacio' || id.includes('comunicaci')) return 'comunicacio';
-  if (id === 'logistica' || id === 'manteniment' || id.includes('log')) return 'logistica';
+  if (id === 'logistica' || id === 'logística' || id === 'manteniment') return 'logistica';
   if (id === 'general' || id === 'direccio_general' || id === 'direccio') return 'direccio_general';
   return id;
 };

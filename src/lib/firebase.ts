@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase/app";
-import { initializeFirestore } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 import { getStorage } from "firebase/storage";
 
@@ -30,8 +30,17 @@ for (const key of requiredConfigKeys) {
 export const FIRESTORE_DATABASE_ID = import.meta.env.VITE_FIREBASE_DATABASE_ID || "ai-studio-compras-48fb283c-38cf-405c-ac81-04f31b00f68b";
 
 export const app = initializeApp(firebaseConfig);
+// Caché local persistent (IndexedDB, compartida entre pestanyes): les dades ja descarregades es
+// mostren a l'instant i Firestore només en baixa els canvis. Si el navegador no ho permet
+// (p. ex. navegació privada), es fa servir la caché en memòria.
+const canUseIndexedDb = (() => {
+  try { return typeof indexedDB !== 'undefined'; } catch { return false; }
+})();
 export const db = initializeFirestore(app, {
   experimentalForceLongPolling: true,
+  localCache: canUseIndexedDb
+    ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+    : memoryLocalCache(),
 }, FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 export const storage = getStorage(app);

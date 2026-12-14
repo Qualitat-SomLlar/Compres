@@ -24,6 +24,7 @@ import { useRequests } from '../hooks/useRequests';
 import { getSupplierHistory } from '../services/metricsService';
 import { Link } from 'react-router-dom';
 import { activityService } from '../services/activityService';
+import { workflowService } from '../services/workflowService';
 import { Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -37,6 +38,8 @@ const StatusBadge = ({ status }: { status: string }) => {
     pendent_documentacio: { label: 'Pend. Documentació', color: 'bg-amber-500/15 text-amber-500', icon: Clock },
     en_revisio: { label: 'En Revisió', color: 'bg-blue-500/15 text-blue-500', icon: AlertCircle },
     bloquejat: { label: 'Bloquejat', color: 'bg-red-500/15 text-red-500', icon: XCircle },
+    candidat: { label: 'Candidat', color: 'bg-amber-500/15 text-amber-400', icon: Clock },
+    baixa: { label: 'De baixa', color: 'bg-slate-500/15 text-slate-400', icon: XCircle },
   };
   const config = configs[status] || { label: status, color: 'bg-white/10 text-slate-400', icon: Plus };
   const Icon = config.icon;
@@ -62,6 +65,9 @@ export default function SupplierManager() {
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const { user } = useAuth();
+  // Només els perfils d'administració poden crear proveïdors i editar-ne l'estat, la valoració i la documentació
+  const canManageSuppliers = workflowService.isAdminProfile(user || undefined);
+  const [ratingDraft, setRatingDraft] = useState<string>('');
   const { requests } = useRequests();
   const historyById = React.useMemo(
     () => new Map(suppliers.map(s => [s.id, getSupplierHistory(s, requests)])),
@@ -95,7 +101,7 @@ export default function SupplierManager() {
 
   const handleAddDocumentLink = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSupplier) return;
+    if (!selectedSupplier || !canManageSuppliers) return;
     if (!docName.trim()) {
       toast.error('Indica el nom del document');
       return;
@@ -128,14 +134,14 @@ export default function SupplierManager() {
       setDocUrl('');
     } catch (err) {
       console.error(err);
-      toast.error('Error al vincular el document');
+      toast.error('Error en vincular el document');
     } finally {
       setIsSavingDoc(false);
     }
   };
 
   const handleDeleteDocument = async (docToDelete: any) => {
-    if (!selectedSupplier) return;
+    if (!selectedSupplier || !canManageSuppliers) return;
     if (!window.confirm(`Vols eliminar el document "${docToDelete.name}"?`)) return;
 
     try {
@@ -149,57 +155,86 @@ export default function SupplierManager() {
     }
   };
 
+  const openSupplier = (supplier: Supplier) => {
+    setSelectedSupplier(supplier);
+    setRatingDraft(String(supplier.rating ?? 0));
+  };
+
   const handleStatusChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (!selectedSupplier) return;
+    if (!selectedSupplier || !canManageSuppliers) return;
     const newStatus = e.target.value as any;
     try {
       await updateSupplier(selectedSupplier.id, { status: newStatus });
       setSelectedSupplier({ ...selectedSupplier, status: newStatus });
       toast.success('Estat actualitzat correctament');
     } catch (err) {
-      toast.error('Error al canviar l\'estat');
+      console.error(err);
+      toast.error('Error en canviar l\'estat');
     }
   };
 
-  const handleRatingChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!selectedSupplier) return;
-    const newRating = parseInt(e.target.value) || 0;
+  // La puntuació es desa en sortir del camp (o en prémer Retorn), no a cada tecla
+  const commitRating = async () => {
+    if (!selectedSupplier || !canManageSuppliers) return;
+    const parsed = parseInt(ratingDraft, 10);
+    const newRating = Number.isFinite(parsed) ? Math.min(100, Math.max(0, parsed)) : 0;
+    setRatingDraft(String(newRating));
+    if (newRating === (selectedSupplier.rating ?? 0)) return;
     try {
       await updateSupplier(selectedSupplier.id, { rating: newRating });
       setSelectedSupplier({ ...selectedSupplier, rating: newRating });
-    } catch (err) {}
+      toast.success('Puntuació actualitzada');
+    } catch (err) {
+      console.error(err);
+      setRatingDraft(String(selectedSupplier.rating ?? 0));
+      toast.error('Error en desar la puntuació');
+    }
   };
-  
+
   const handleCriticalityChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
-    if (!selectedSupplier) return;
+    if (!selectedSupplier || !canManageSuppliers) return;
     const newCrit = e.target.value as any;
     try {
       await updateSupplier(selectedSupplier.id, { criticality: newCrit });
       setSelectedSupplier({ ...selectedSupplier, criticality: newCrit });
-    } catch (err) {}
+      toast.success('Criticitat actualitzada');
+    } catch (err) {
+      console.error(err);
+      toast.error('Error en desar la criticitat');
+    }
   };
+
+  const normalizeNif = (nif?: string) => (nif || '').replace(/\s+/g, '').toUpperCase();
 
   const handleSaveSupplier = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setIsSaving(true);
+    if (!canManageSuppliers) return;
     const formData = new FormData(e.currentTarget);
+    const nif = normalizeNif(formData.get('nif') as string);
+    const duplicate = suppliers.find(s => normalizeNif(s.nif) === nif);
+    if (nif && duplicate) {
+      toast.error(`Ja existeix un proveïdor amb el NIF ${nif}: ${duplicate.name}.`);
+      return;
+    }
     const data = {
-      name: formData.get('name') as string,
-      nif: formData.get('nif') as string,
+      name: ((formData.get('name') as string) || '').trim(),
+      nif,
       category: formData.get('category') as string,
-      email: formData.get('email') as string,
+      email: ((formData.get('email') as string) || '').trim().toLowerCase(),
       status: 'candidat' as const,
       rating: 0,
       criticality: 'mitjana' as const,
       documents: []
     };
 
+    setIsSaving(true);
     try {
       await addSupplier(data);
       toast.success("Proveïdor desat correctament");
       setIsNewSupplierModalOpen(false);
     } catch (err) {
-      toast.error("Error al desar el proveïdor");
+      console.error(err);
+      toast.error("Error en desar el proveïdor");
     } finally {
       setIsSaving(false);
     }
@@ -238,13 +273,15 @@ export default function SupplierManager() {
               onChange={(e) => setSearchTerm(e.target.value)}
             />
           </div>
-          <button 
-            onClick={() => setIsNewSupplierModalOpen(true)}
-            className="btn-primary flex items-center gap-2 text-sm"
-          >
-            <Plus size={18} />
-            <span>Nou Proveïdor</span>
-          </button>
+          {canManageSuppliers && (
+            <button
+              onClick={() => setIsNewSupplierModalOpen(true)}
+              className="btn-primary flex items-center gap-2 text-sm"
+            >
+              <Plus size={18} />
+              <span>Nou Proveïdor</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -287,7 +324,7 @@ export default function SupplierManager() {
             </div>
 
             <button 
-              onClick={() => setSelectedSupplier(supplier)}
+              onClick={() => openSupplier(supplier)}
               className="w-full mt-6 py-3 text-xs font-black uppercase tracking-widest bg-white/5 text-slate-400 hover:bg-brand-primary/10 hover:text-brand-primary rounded-xl transition-all border border-white/[0.05] hover:border-brand-primary/20 shadow-sm"
             >
               Veure fitxa completa
@@ -297,7 +334,7 @@ export default function SupplierManager() {
       </div>
 
       {/* New Supplier Modal */}
-      {isNewSupplierModalOpen && (
+      {isNewSupplierModalOpen && canManageSuppliers && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in">
           <div className="bg-[#151c2c] border border-white/10 rounded-2xl w-full max-w-2xl shadow-2xl flex flex-col max-h-[90vh]">
             <div className="flex justify-between items-center p-6 border-b border-white/5">
@@ -373,18 +410,23 @@ export default function SupplierManager() {
                 </div>
                 <div className="flex flex-col items-end gap-2">
                   <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Estat Homologació</p>
-                  <select 
-                    value={selectedSupplier.status} 
-                    onChange={handleStatusChange}
-                    className="input-field py-1 px-3 text-xs font-bold bg-[#1e293b]"
-                  >
-                    <option value="candidat">Candidat</option>
-                    <option value="pendent_documentacio">Pend. Documentació</option>
-                    <option value="en_revisio">En Revisió</option>
-                    <option value="homologat">Homologat</option>
-                    <option value="bloquejat">Bloquejat</option>
-                    <option value="baixa">Baixa</option>
-                  </select>
+                  {canManageSuppliers ? (
+                    <select
+                      value={selectedSupplier.status}
+                      onChange={handleStatusChange}
+                      className="input-field py-1 px-3 text-xs font-bold bg-[#1e293b]"
+                      aria-label="Estat d'homologació"
+                    >
+                      <option value="candidat">Candidat</option>
+                      <option value="pendent_documentacio">Pend. Documentació</option>
+                      <option value="en_revisio">En Revisió</option>
+                      <option value="homologat">Homologat</option>
+                      <option value="bloquejat">Bloquejat</option>
+                      <option value="baixa">De baixa</option>
+                    </select>
+                  ) : (
+                    <StatusBadge status={selectedSupplier.status} />
+                  )}
                 </div>
               </div>
               
@@ -395,25 +437,37 @@ export default function SupplierManager() {
                 </div>
                 <div>
                   <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Criticitat</p>
-                  <select 
-                    value={selectedSupplier.criticality} 
-                    onChange={handleCriticalityChange}
-                    className={`input-field w-full py-1 px-2 text-xs font-bold capitalize bg-[#1e293b] ${selectedSupplier.criticality === 'alta' ? 'text-red-500' : 'text-white'}`}
-                  >
-                    <option value="baixa">Baixa</option>
-                    <option value="mitjana">Mitjana</option>
-                    <option value="alta">Alta</option>
-                  </select>
+                  {canManageSuppliers ? (
+                    <select
+                      value={selectedSupplier.criticality}
+                      onChange={handleCriticalityChange}
+                      aria-label="Criticitat"
+                      className={`input-field w-full py-1 px-2 text-xs font-bold capitalize bg-[#1e293b] ${selectedSupplier.criticality === 'alta' ? 'text-red-500' : 'text-white'}`}
+                    >
+                      <option value="baixa">Baixa</option>
+                      <option value="mitjana">Mitjana</option>
+                      <option value="alta">Alta</option>
+                    </select>
+                  ) : (
+                    <p className={`text-sm font-medium capitalize ${selectedSupplier.criticality === 'alta' ? 'text-red-500' : 'text-white'}`}>{selectedSupplier.criticality}</p>
+                  )}
                 </div>
                 <div>
                   <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Puntuació (0-100)</p>
-                  <input 
-                    type="number" 
-                    min="0" max="100" 
-                    value={selectedSupplier.rating} 
-                    onChange={handleRatingChange}
-                    className="input-field w-full py-1 px-2 text-xs font-bold bg-[#1e293b]"
-                  />
+                  {canManageSuppliers ? (
+                    <input
+                      type="number"
+                      min="0" max="100"
+                      value={ratingDraft}
+                      onChange={(e) => setRatingDraft(e.target.value)}
+                      onBlur={commitRating}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); } }}
+                      aria-label="Puntuació del proveïdor (0-100)"
+                      className="input-field w-full py-1 px-2 text-xs font-bold bg-[#1e293b]"
+                    />
+                  ) : (
+                    <p className="text-sm text-white font-medium">{selectedSupplier.rating ?? 0}</p>
+                  )}
                 </div>
               </div>
 
@@ -468,16 +522,18 @@ export default function SupplierManager() {
               <div>
                 <div className="flex justify-between items-center mb-3 border-b border-white/5 pb-2">
                   <h5 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Documentació i Enllaços</h5>
-                  <button 
-                    onClick={() => setShowAddDocModal(true)}
-                    className="btn-secondary text-[10px] font-black uppercase tracking-widest py-1.5 px-3 flex items-center gap-1.5 border-brand-primary/30 text-brand-primary hover:bg-brand-primary/10"
-                  >
-                    <Link2 size={12} />
-                    <span>+ Vincular Document (URL)</span>
-                  </button>
+                  {canManageSuppliers && (
+                    <button
+                      onClick={() => setShowAddDocModal(true)}
+                      className="btn-secondary text-[10px] font-black uppercase tracking-widest py-1.5 px-3 flex items-center gap-1.5 border-brand-primary/30 text-brand-primary hover:bg-brand-primary/10"
+                    >
+                      <Link2 size={12} />
+                      <span>+ Vincular Document (URL)</span>
+                    </button>
+                  )}
                 </div>
 
-                {showAddDocModal && (
+                {showAddDocModal && canManageSuppliers && (
                   <form onSubmit={handleAddDocumentLink} className="p-4 rounded-xl bg-white/[0.02] border border-white/5 space-y-3 mb-4 animate-in fade-in">
                     <div className="flex items-center justify-between pb-1 border-b border-white/5">
                       <span className="text-[10px] font-black text-white uppercase tracking-wider">Vincular Enllaç de Document</span>
@@ -567,13 +623,16 @@ export default function SupplierManager() {
                               <Download size={14} />
                             </a>
                           )}
-                          <button 
-                            onClick={() => handleDeleteDocument(doc)} 
-                            className="p-1.5 text-slate-600 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-colors"
-                            title="Eliminar document"
-                          >
-                            <Trash2 size={14} />
-                          </button>
+                          {canManageSuppliers && (
+                            <button
+                              onClick={() => handleDeleteDocument(doc)}
+                              className="p-1.5 text-slate-600 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-colors"
+                              title="Eliminar document"
+                              aria-label={`Eliminar el document ${doc.name}`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}

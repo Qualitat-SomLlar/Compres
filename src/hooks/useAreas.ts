@@ -3,6 +3,22 @@ import { collection, onSnapshot, query, doc, setDoc, updateDoc, deleteDoc } from
 import { db } from '../lib/firebase';
 import { AreaItem } from '../types';
 import { AREAS as DEFAULT_AREAS, normalizeAreaId } from '../constants';
+import { useAuth } from '../contexts/AuthContext';
+import { workflowService } from '../services/workflowService';
+
+/**
+ * Converteix un nom o identificador en un slug segur per a l'ID d'àrea:
+ * treu accents ("Comunicació" -> "comunicacio"), passa a minúscules i substitueix la resta per "_".
+ */
+export const slugifyAreaId = (value: string): string =>
+  (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
 
 export function useAreas() {
   const [areas, setAreas] = useState<AreaItem[]>(DEFAULT_AREAS.map(a => ({
@@ -12,12 +28,20 @@ export function useAreas() {
     active: true
   })));
   const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  // Només un perfil d'administració pot inicialitzar la col·lecció (les regles ho exigeixen)
+  const isAdmin = workflowService.isAdminProfile(user || undefined);
 
   useEffect(() => {
     const q = query(collection(db, 'areas'));
 
     const unsubscribe = onSnapshot(q, async (snapshot) => {
       if (snapshot.empty) {
+        if (!isAdmin) {
+          // Sense permisos d'administració: es mantenen les àrees per defecte sense escriure res
+          setLoading(false);
+          return;
+        }
         // Auto-seed amb les àrees predeterminades si la col·lecció encara no existeix
         try {
           const now = new Date().toISOString();
@@ -61,7 +85,7 @@ export function useAreas() {
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [isAdmin]);
 
   const getAreaName = (areaId?: string): string => {
     if (!areaId) return 'Sense Àrea';
@@ -75,10 +99,7 @@ export function useAreas() {
   const addArea = async (areaData: { id?: string; name: string; code?: string; description?: string; active?: boolean }) => {
     const now = new Date().toISOString();
     // Generar ID normalitzat si no s'ha indicat
-    const rawId = areaData.id || areaData.name.toLowerCase().trim()
-      .replace(/[^a-z0-9]/g, '_')
-      .replace(/_+/g, '_')
-      .replace(/^_|_$/g, '');
+    const rawId = slugifyAreaId(areaData.id || areaData.name);
     const id = rawId || `area_${Date.now()}`;
 
     const newArea: AreaItem = {

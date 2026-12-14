@@ -1,7 +1,7 @@
 import { PurchaseRequest, RequestStatus, EmailLog } from '../types';
 import { collection, addDoc } from 'firebase/firestore';
 import { db, auth } from '../lib/firebase';
-import { STATUS_LABELS } from '../constants';
+import { STATUS_LABELS, THREE_QUOTES_THRESHOLD } from '../constants';
 import { hasItems, lineEstimated, lineFinal } from '../lib/requestItems';
 
 const GOOGLE_SCRIPT_WEBHOOK_URL = import.meta.env.VITE_GOOGLE_SCRIPT_WEBHOOK_URL || 'https://script.google.com/macros/s/AKfycbx9_0gwoVDMUz65D3tW0nqp5RoAbs7VaqcPMonWhNqTgME9iUOwyrpOBZQg19Qn3gKj3Q/exec'; 
@@ -14,12 +14,15 @@ export interface WorkerWelcomePayload {
   hierarchyCode?: string;
 }
 
+// Enllaç dels correus: sempre l'adreça de producció (si s'actua des d'una versió de prova de Vercel,
+// els correus reals no han d'apuntar a la prova)
 const getPlatformUrl = (customUrl?: string) => {
   if (customUrl) return customUrl;
-  if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('localhost')) {
+  if (import.meta.env.VITE_APP_URL) return import.meta.env.VITE_APP_URL;
+  if (typeof window !== 'undefined' && window.location.hostname === 'compres-somllar.vercel.app') {
     return window.location.origin;
   }
-  return import.meta.env.VITE_APP_URL || 'https://compres-somllar.vercel.app';
+  return 'https://compres-somllar.vercel.app';
 };
 
 /**
@@ -136,7 +139,7 @@ export const emailService = {
             <td style="padding: 36px 32px 28px;">
               <h2 style="margin-top: 0; font-size: 20px; font-weight: 800; color: #0f172a;">Hola, ${escapeHtml(worker.name)}! 👋</h2>
               <p style="font-size: 14px; line-height: 1.6; color: #475569; margin-bottom: 24px;">
-                T'informem que s'ha creat i activat correctament el teu compte a la plataforma de <strong>Gestió de Compres de Som Llar</strong>. A partir d'ara podràs gestionar o validar sol·licituds segons el teu àmbit de responsabilitat.
+                T'informem que s'ha creat el teu compte a la plataforma de <strong>Gestió de Compres de Som Llar</strong>. A partir d'ara podràs gestionar o validar sol·licituds segons el teu àmbit de responsabilitat.
               </p>
 
               <!-- Dades d'Accés Card -->
@@ -454,10 +457,13 @@ export const emailService = {
               <table width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; margin-bottom: 22px;">
                 <tr>
                   <td style="padding: 18px 20px;">
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px;">
-                      <span style="font-size: 14px; font-weight: 800; color: #0284c7;">${escapeHtml(requestCode)}</span>
-                      <span style="font-size: 11px; font-weight: 800; text-transform: uppercase; background-color: #e2e8f0; color: #475569; padding: 3px 8px; border-radius: 6px;">Urgència: ${escapeHtml(urgencyLabel)}</span>
-                    </div>
+                    <!-- Taula en lloc de flex: Outlook no admet display:flex -->
+                    <table width="100%" border="0" cellspacing="0" cellpadding="0" style="margin-bottom: 12px; border-bottom: 1px solid #e2e8f0;">
+                      <tr>
+                        <td style="padding-bottom: 10px; font-size: 14px; font-weight: 800; color: #0284c7;">${escapeHtml(requestCode)}</td>
+                        <td align="right" style="padding-bottom: 10px;"><span style="font-size: 11px; font-weight: 800; text-transform: uppercase; background-color: #e2e8f0; color: #475569; padding: 3px 8px; border-radius: 6px;">Urgència: ${escapeHtml(urgencyLabel)}</span></td>
+                      </tr>
+                    </table>
 
                     <table width="100%" border="0" cellspacing="0" cellpadding="5">
                       <tr>
@@ -477,7 +483,7 @@ export const emailService = {
                         <td style="font-size: 13px; color: #0f172a; font-weight: 700;">${escapeHtml(request.itemDescription)}</td>
                       </tr>${itemsHtmlRow(request)}
                       <tr>
-                        <td style="font-size: 12px; color: #64748b; font-weight: 600; padding-top: 8px;">Import estimat:</td>
+                        <td style="font-size: 12px; color: #64748b; font-weight: 600; padding-top: 8px;">${request.finalAmount !== undefined ? 'Import' : 'Import estimat'}:</td>
                         <td style="font-size: 16px; color: #059669; font-weight: 800; padding-top: 8px;">${escapeHtml(amountFormatted)}</td>
                       </tr>
                       ${extraData?.actorName ? `
@@ -491,11 +497,11 @@ export const emailService = {
                 </tr>
               </table>
 
-              ${request.requiresThreeQuotes || (request.estimatedAmount && request.estimatedAmount >= 5000) ? `
+              ${request.requiresThreeQuotes || (request.estimatedAmount && request.estimatedAmount >= THREE_QUOTES_THRESHOLD) ? `
               <!-- Alerta 3 pressupostos -->
               <div style="background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 12px; padding: 12px 16px; margin-bottom: 20px;">
                 <p style="margin: 0; font-size: 12px; line-height: 1.5; color: #b45309;">
-                  ⚠️ <strong>Contractació major (> 5.000 €):</strong> Aquest expedient requereix un mínim de 3 pressupostos comparatius abans de l'adjudicació definitiva.
+                  ⚠️ <strong>Contractació major (a partir de ${THREE_QUOTES_THRESHOLD.toLocaleString('ca-ES')} €):</strong> Aquest expedient requereix un mínim de 3 pressupostos comparatius abans de l'adjudicació definitiva.
                 </p>
               </div>
               ` : ''}
@@ -684,7 +690,7 @@ export const emailService = {
       badgeBg = '#d1fae5';
       badgeColor = '#065f46';
       nextStepTitle = 'Emissió de la Comanda Formal';
-      nextStepExplanation = 'La teva sol·licitud compta amb totes les signatures internes (Coordinació, Direcció i Finances). L\'equip de compres està preparant la comanda formal amb el proveïdor. Rebràs un avís tan bon punt sigui emesa.';
+      nextStepExplanation = 'La teva sol·licitud compta amb totes les validacions internes que li corresponen. L\'equip de compres està preparant la comanda formal amb el proveïdor. Rebràs un avís tan bon punt sigui emesa.';
       buttonText = '📄 Consultar Detall de la Compra &rarr;';
       buttonGradient = 'linear-gradient(135deg, #10b981 0%, #059669 100%)';
     } else if (newStatus === 'retornada') {

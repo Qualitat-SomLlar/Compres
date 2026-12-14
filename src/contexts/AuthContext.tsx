@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { auth, db } from '../lib/firebase';
 import { onAuthStateChanged, User as FirebaseUser, signInWithPopup, signInWithRedirect, getRedirectResult, OAuthProvider } from 'firebase/auth';
-import { doc, getDoc, setDoc, query, where, collection, getDocs, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, query, where, collection, getDocs, deleteDoc, onSnapshot } from 'firebase/firestore';
 import { User, UserRole, HierarchyLevel } from '../types';
 import { getHierarchyRole } from '../constants';
 import toast from 'react-hot-toast';
@@ -180,9 +180,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
           }
         } catch (error: any) {
           console.error("Error al carregar l'usuari des de Firestore:", error);
-          // Fallback segur: crear sessió en memòria perquè l'usuari validat per Microsoft mai es quedi congelat a 'Carregant...'
           const fallbackEmail = (firebaseUser.email || firebaseUser.providerData?.[0]?.email || '').toLowerCase().trim();
           const isSuperAdmin = SUPERADMIN_EMAILS.includes(fallbackEmail);
+          // Sense perfil no s'entra amb un rol inventat (amagaria el rol real o un compte desactivat).
+          // Només la superadministració manté una sessió d'emergència per poder resoldre el problema.
+          if (!isSuperAdmin) {
+            await auth.signOut();
+            setUser(null);
+            toast.error(`No s'ha pogut carregar el teu perfil (${error?.message || 'error de connexió'}). Torna-ho a provar d'aquí a una estona; si continua, avisa l'administració.`, { duration: 10000 });
+            setLoading(false);
+            return;
+          }
           const fbRole: UserRole = isSuperAdmin ? 'superadmin' : 'tecnic';
           const fallbackUser: User = {
             id: firebaseUser.uid,
@@ -272,6 +280,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       }
     }
   };
+
+  // Mentre la sessió és oberta, si el compte es desactiva (o s'esborra) es tanca la sessió
+  useEffect(() => {
+    if (!user?.id) return;
+    const unsubscribe = onSnapshot(doc(db, 'users', user.id), snap => {
+      const data = snap.data();
+      if (snap.exists() && data?.active === false) {
+        toast.error("El teu compte ha estat desactivat. Contacta amb l'administració.");
+        auth.signOut();
+      }
+    }, err => console.warn("No s'ha pogut vigilar l'estat del compte:", err));
+    return () => unsubscribe();
+  }, [user?.id]);
 
   const logout = async () => {
     if (user) {

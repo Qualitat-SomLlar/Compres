@@ -22,6 +22,7 @@ import StatusBadge from '../components/StatusBadge';
 import { useRequests } from '../hooks/useRequests';
 import { useAreas } from '../hooks/useAreas';
 import { useCenters } from '../hooks/useCenters';
+import { useUsers } from '../hooks/useUsers';
 import { useAuth } from '../contexts/AuthContext';
 import { STATUS_LABELS, normalizeAreaId } from '../constants';
 import { workflowService, receptionEmails } from '../services/workflowService';
@@ -41,9 +42,10 @@ export default function RequestsList({ user: propUser }: RequestsListProps) {
   const { user: authUser } = useAuth();
   const user = propUser || authUser;
   const { centers } = useCenters();
+  const { users } = useUsers();
+  // «El meu torn»: expedients on l'usuari té la tasca pendent (no tot el que la supervisió podria tocar)
   const isMyTurn = (r: PurchaseRequest) => !!user &&
-    workflowService.canUserApprove(user, r, receptionEmails(r, centers)) &&
-    !['tancada', 'rebutjada'].includes(r.status);
+    workflowService.isTaskOwner(user, r, receptionEmails(r, centers), users);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState<TabView>('all');
@@ -86,7 +88,7 @@ export default function RequestsList({ user: propUser }: RequestsListProps) {
       if (['pendent_coordinacio', 'pendent_direccio', 'pendent_finances'].includes(r.status)) {
         pendingCount++;
       }
-      if (['aprovada', 'comanda_emesa', 'rebuda', 'tancada'].includes(r.status)) {
+      if (['tancada', 'rebutjada'].includes(r.status)) {
         closedCount++;
       }
     });
@@ -117,7 +119,7 @@ export default function RequestsList({ user: propUser }: RequestsListProps) {
           return false;
         }
       } else if (activeTab === 'closed') {
-        if (!['aprovada', 'comanda_emesa', 'rebuda', 'tancada'].includes(r.status)) {
+        if (!['tancada', 'rebutjada'].includes(r.status)) {
           return false;
         }
       }
@@ -136,7 +138,7 @@ export default function RequestsList({ user: propUser }: RequestsListProps) {
       if (complianceFilter === 'three_quotes' && !r.requiresThreeQuotes) {
         return false;
       }
-      if (complianceFilter === 'urgent' && r.urgency !== 'alta') {
+      if (complianceFilter === 'urgent' && r.urgency !== 'alta' && r.urgency !== 'critica') {
         return false;
       }
 

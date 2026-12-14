@@ -245,6 +245,15 @@ html.light-theme .group:hover .group-hover\:text-orange-400 { color: #c2410c; }
 
 html.light-theme .input-field::placeholder { color: #64748b; }
 
+/* Contrast en mode fosc (WCAG AA ≈ 4.5:1 sobre #151c2c) per al text petit gris.
+   Dins de @layer utilities i amb :where() perquè l'especificitat sigui la d'una utilitat:
+   així els estats hover/focus/group-hover (p. ex. hover:text-white) continuen guanyant.
+   No s'aplica en mode clar (html.light-theme), que té les seves pròpies regles. */
+@layer utilities {
+  :where(html:not(.light-theme)) .text-slate-600 { color: #94a3b8; }
+  :where(html:not(.light-theme)) .text-slate-500 { color: #a3b1c2; }
+}
+
 /* Specific Immersive Styles */
 .stat-card {
   @apply relative overflow-hidden;

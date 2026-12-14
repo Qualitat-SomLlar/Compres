@@ -45,7 +45,7 @@ import { RequestValidationChain } from '../components/RequestValidationChain';
 import { RequestQuotesSection } from '../components/RequestQuotesSection';
 import { RequestAttachmentsSection } from '../components/RequestAttachmentsSection';
 import { RequestAuditHistory } from '../components/RequestAuditHistory';
-import { useRequests } from '../hooks/useRequests';
+import { useRequests, RequestUpdate } from '../hooks/useRequests';
 import { useAreas } from '../hooks/useAreas';
 import { useCenters } from '../hooks/useCenters';
 import { useNotifications } from '../hooks/useNotifications';
@@ -55,7 +55,7 @@ import { useEmailDispatcher } from '../hooks/useEmailDispatcher';
 import { workflowService, WorkflowEvent, receptionEmails } from '../services/workflowService';
 import { fileService } from '../services/fileService';
 import { activityService } from '../services/activityService';
-import { collection, query, where, onSnapshot, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, addDoc, updateDoc, deleteDoc, doc, deleteField, runTransaction, FieldValue } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
 export default function RequestDetail({ user }: { user: User }) {
@@ -154,7 +154,7 @@ export default function RequestDetail({ user }: { user: User }) {
       request.createdByUserId,
       request.requestingTechnicianId,
       ...comments.map(c => c.userId),
-      ...users.filter(u => workflowService.isTaskOwner(u, request, centerResponsibleEmails)).map(u => u.id),
+      ...users.filter(u => workflowService.isTaskOwner(u, request, centerResponsibleEmails, users)).map(u => u.id),
     ].filter((uid): uid is string => !!uid && uid !== user.id));
 
     const code = request.code || request.id;
@@ -443,6 +443,16 @@ export default function RequestDetail({ user }: { user: User }) {
       return;
     }
     const finalAmount = isNaN(manualTotal) ? itemsFinalTotal(finalItems) : Math.round(manualTotal * 100) / 100;
+    // Ha d'haver-hi qui confirmi la recepció: responsables del lloc de recepció o la persona receptora
+    const receiver = (orderDelivery.receiverEmail || '').trim().toLowerCase();
+    if (receiver && !/^[^@\s]+@somllar\.cat$/.test(receiver)) {
+      toast.error('El correu de qui ho rebrà ha de ser un compte @somllar.cat');
+      return;
+    }
+    if (receptionEmails({ ...request, ...orderDelivery }, centers).length === 0) {
+      toast.error("Indica la persona que ho rebrà o un lloc de recepció amb responsables: si no, ningú podrà confirmar la recepció");
+      return;
+    }
     const orderSuppliers = getItemSuppliers(finalItems);
     const orderSupplierName = orderSuppliers.map(s => s.name).join(', ');
     const finalActive = activeItems(finalItems);
@@ -450,10 +460,11 @@ export default function RequestDetail({ user }: { user: User }) {
 
     setIsProcessing(true);
     try {
-      const newObservations = (orderNotes || comment).trim()
+      const notes = orderNotes.trim();
+      const newObservations = notes
         ? (request.observations 
-            ? `${request.observations}\n\n[Comanda ${new Date().toLocaleDateString('ca-ES')} - ${user.name}]: ${(orderNotes || comment).trim()}` 
-            : (orderNotes || comment).trim())
+            ? `${request.observations}\n\n[Comanda ${new Date().toLocaleDateString('ca-ES')} - ${user.name}]: ${notes}` 
+            : notes)
         : (request.observations || '');
 
       const updateData: Partial<PurchaseRequest> = {
@@ -470,21 +481,26 @@ export default function RequestDetail({ user }: { user: User }) {
       };
 
       await updateRequest(request.id, updateData);
+      setShowEmitOrderModal(false);
+      setComment('');
 
-      // Notificacions al sol·licitant i al responsable del centre de destí
-      await notifyInApp('compra_tramitada', { ...request, ...updateData } as PurchaseRequest);
-
-      // Notificacions Email (Dispatcher)
-      await dispatchEmail(
-        'compra_tramitada', 
-        { ...request, ...updateData }, 
-        { 
-          comment: orderNotes || comment, 
-          previousStatus: request.status,
-          actorName: user?.name,
-          actorRole: user?.role
-        }
-      );
+      // Avisos al sol·licitant i a qui rep la compra: si fallen, la comanda ja està emesa
+      try {
+        await notifyInApp('compra_tramitada', { ...request, ...updateData } as PurchaseRequest);
+        await dispatchEmail(
+          'compra_tramitada', 
+          { ...request, ...updateData } as PurchaseRequest, 
+          { 
+            comment: notes, 
+            previousStatus: request.status,
+            actorName: user?.name,
+            actorRole: user?.role
+          }
+        );
+      } catch (notifyErr) {
+        console.error("Error enviant els avisos de la comanda:", notifyErr);
+        toast.error("La comanda s'ha emès, però no s'han pogut enviar tots els avisos");
+      }
 
       // Auditoria
       activityService.logRequestAction(
@@ -502,11 +518,9 @@ export default function RequestDetail({ user }: { user: User }) {
       );
 
       toast.success('Comanda emesa correctament amb el proveïdor assignat!');
-      setShowEmitOrderModal(false);
-      setComment('');
     } catch (err) {
       console.error("Error emetent comanda:", err);
-      toast.error("Error al tramitar l'emissió de la comanda");
+      toast.error("Error en tramitar l'emissió de la comanda");
     } finally {
       setIsProcessing(false);
     }
@@ -541,7 +555,19 @@ export default function RequestDetail({ user }: { user: User }) {
       return;
     }
 
+    // Un esborrany o una sol·licitud retornada només s'envia si està completa
+    if (action === 'approve' && ['esborrany', 'retornada'].includes(request.status)) {
+      const lines = activeItems(currentItems).filter(it => (it.description || '').trim());
+      if (!request.requestingTechnicianId || lines.length === 0 || !(request.estimatedAmount > 0)
+        || lines.some(it => !(Number(it.unitPrice) > 0))) {
+        toast.error("La sol·licitud no està completa (sol·licitant, articles i preus). Edita-la abans d'enviar-la.");
+        navigate(`/compres/${request.id}/editar`);
+        return;
+      }
+    }
+
     setIsProcessing(true);
+    let saved = false;
     
     try {
       // En enviar (o reenviar després d'una esmena), cada càrrec se salta el seu nivell i els inferiors.
@@ -552,8 +578,10 @@ export default function RequestDetail({ user }: { user: User }) {
       const creator = users.find(u => u.id === request.createdByUserId);
       const solicitant = users.find(u => u.id === request.requestingTechnicianId);
       const submitter = isRequester ? user : (creator || user);
+      // El càrrec de la persona sol·licitant, si no és qui envia, no salta l'aprovació de Finances
       const newStatus = isSubmission
-        ? workflowService.getInitialStatus(submitter, request.areaId, [creator, solicitant])
+        ? workflowService.getInitialStatus(submitter, request.areaId, [creator],
+            solicitant && solicitant.id !== submitter?.id ? [solicitant] : [])
         : workflowService.getNextStatus(request.status, action);
       
       const nowIso = new Date().toISOString();
@@ -566,10 +594,12 @@ export default function RequestDetail({ user }: { user: User }) {
         ? (request.observations ? `${request.observations}\n\n${commentWithActor}` : commentWithActor) 
         : (request.observations || '');
 
-      const updateData: Partial<PurchaseRequest> = {
+      const updateData: RequestUpdate = {
         status: newStatus,
         observations: newObservations
       };
+      // Comentari de validació: si no n'hi ha, s'esborra el d'un cicle anterior
+      const validationComment = comment.trim() || deleteField();
 
       if (isSubmission) {
         updateData.initialStatus = newStatus;
@@ -591,19 +621,19 @@ export default function RequestDetail({ user }: { user: User }) {
       if (action === 'approve') {
         if (request.status === 'pendent_coordinacio') {
           updateData.coordinationApprovedAt = nowIso;
-          updateData.coordinationComment = comment.trim() || undefined;
+          updateData.coordinationComment = validationComment;
           updateData.coordinationApprovedBy = user.name;
           updateData.coordinationApproverRole = user.role;
         }
         if (request.status === 'pendent_direccio') {
           updateData.areaDirectionApprovedAt = nowIso;
-          updateData.areaDirectionComment = comment.trim() || undefined;
+          updateData.areaDirectionComment = validationComment;
           updateData.areaDirectionApprovedBy = user.name;
           updateData.areaDirectionApproverRole = user.role;
         }
         if (request.status === 'pendent_finances') {
           updateData.financeApprovedAt = nowIso;
-          updateData.financeComment = comment.trim() || undefined;
+          updateData.financeComment = validationComment;
           updateData.financeApprovedBy = user.name;
           updateData.financeApproverRole = user.role;
         }
@@ -614,6 +644,12 @@ export default function RequestDetail({ user }: { user: User }) {
         updateData.lastReturnedBy = user.name;
         updateData.lastReturnedRole = user.role;
         updateData.lastReturnedAt = nowIso;
+        // Les signatures d'abans de l'esmena ja no valen: en reenviar-la s'ha de tornar a validar
+        for (const field of ['coordinationApprovedAt', 'coordinationComment', 'coordinationApprovedBy', 'coordinationApproverRole',
+          'areaDirectionApprovedAt', 'areaDirectionComment', 'areaDirectionApprovedBy', 'areaDirectionApproverRole',
+          'financeApprovedAt', 'financeComment', 'financeApprovedBy', 'financeApproverRole'] as const) {
+          if (request[field] !== undefined) updateData[field] = deleteField();
+        }
       } else if (action === 'reject') {
         updateData.rejectionComment = comment.trim() || undefined;
         updateData.rejectedBy = user.name;
@@ -622,22 +658,44 @@ export default function RequestDetail({ user }: { user: User }) {
       }
 
       await updateRequest(request.id, updateData);
+      saved = true;
+      // Còpia local sense els marcadors deleteField() per a avisos i correus
+      const updatedRequest = Object.fromEntries(
+        Object.entries({ ...request, ...updateData }).filter(([, v]) => !(v instanceof FieldValue))
+      ) as unknown as PurchaseRequest;
 
       // Notificacions (aplicació i correu) segons l'esdeveniment
       const eventKey = workflowService.getEventForTransition(request.status, newStatus, action);
 
-      if (eventKey) {
-        await notifyInApp(eventKey, { ...request, ...updateData } as PurchaseRequest);
-        await dispatchEmail(
-          eventKey, 
-          { ...request, ...updateData } as PurchaseRequest, 
-          { 
-            comment, 
-            previousStatus: request.status,
-            actorName: user?.name,
-            actorRole: user?.role
-          }
-        );
+      try {
+        if (eventKey) {
+          await notifyInApp(eventKey, updatedRequest);
+          await dispatchEmail(
+            eventKey, 
+            updatedRequest, 
+            { 
+              comment, 
+              previousStatus: request.status,
+              actorName: user?.name,
+              actorRole: user?.role
+            }
+          );
+        }
+        // Aprovació parcial: el sol·licitant ha de saber quins articles no s'aproven
+        if (rejectedDescriptions.length > 0) {
+          const requesterIds = [...new Set([request.createdByUserId, request.requestingTechnicianId])]
+            .filter((uid): uid is string => !!uid && uid !== user.id);
+          await Promise.all(requesterIds.map(userId => addNotification({
+            userId,
+            title: `Aprovació parcial: ${request.code || request.id}`,
+            message: `No s'aproven: ${rejectedDescriptions.join(', ')}. Motiu: ${comment.trim()}`,
+            type: 'warning',
+            requestId: request.id,
+          })));
+        }
+      } catch (notifyErr) {
+        console.error("Error enviant els avisos:", notifyErr);
+        toast.error("L'acció s'ha desat, però no s'han pogut enviar tots els avisos");
       }
 
       // Registre d'activitat i auditoria
@@ -668,7 +726,7 @@ export default function RequestDetail({ user }: { user: User }) {
         user,
         logType,
         actionTitle,
-        { ...request, status: newStatus },
+        { ...request, status: newStatus } as PurchaseRequest,
         actionDetails,
         {
           action,
@@ -685,7 +743,7 @@ export default function RequestDetail({ user }: { user: User }) {
       setComment('');
     } catch (error) {
       console.error(error);
-      toast.error("Error al processar l'acció");
+      if (!saved) toast.error("Error en processar l'acció");
     } finally {
       setIsProcessing(false);
     }
@@ -696,8 +754,8 @@ export default function RequestDetail({ user }: { user: User }) {
     if (!request) return;
     const currentItems = getRequestItems(request);
     const nowIso = new Date().toISOString();
-    const updatedItems = applyReception(currentItems, receivedNow, nowIso);
-    const progress = getReceiptProgress(updatedItems);
+    let updatedItems = applyReception(currentItems, receivedNow, nowIso);
+    let progress = getReceiptProgress(updatedItems);
     const deliveredNow = activeItems(currentItems)
       .map(it => ({ it, qty: Math.min(Math.max(0, Math.floor(Number(receivedNow[it.id]) || 0)), it.quantity - (Number(it.receivedQuantity) || 0)) }))
       .filter(x => x.qty > 0)
@@ -716,14 +774,27 @@ export default function RequestDetail({ user }: { user: User }) {
         items: cleanItemsForSave(updatedItems),
         observations: request.observations ? `${request.observations}\n\n${entry}` : entry,
       };
-      if (progress.complete) {
-        updateData.status = 'rebuda';
-        updateData.receivedAt = nowIso;
-      } else {
-        updateData.partiallyReceivedAt = nowIso;
-      }
-
-      await updateRequest(request.id, updateData);
+      // Transacció: es parteix de les unitats rebudes que hi ha ara a la base de dades, perquè
+      // dues persones que registren una entrega alhora no es trepitgin
+      const requestRef = doc(db, 'purchaseRequests', request.id);
+      await runTransaction(db, async tx => {
+        const snap = await tx.get(requestRef);
+        if (!snap.exists()) throw new Error("L'expedient ja no existeix");
+        const fresh = { ...request, ...snap.data(), id: request.id } as PurchaseRequest;
+        if (fresh.status !== 'comanda_emesa') throw new Error("L'expedient ja no està pendent de recepció");
+        updatedItems = applyReception(getRequestItems(fresh), receivedNow, nowIso);
+        progress = getReceiptProgress(updatedItems);
+        const freshEntry = `[${formattedTimestamp} - ${user.name}] Recepció${progress.complete ? '' : ' parcial'}: ${deliveredNow.join(', ')}.${noteText ? ` ${noteText}` : ''}`;
+        updateData.items = cleanItemsForSave(updatedItems);
+        updateData.observations = fresh.observations ? `${fresh.observations}\n\n${freshEntry}` : freshEntry;
+        if (progress.complete) {
+          updateData.status = 'rebuda';
+          updateData.receivedAt = nowIso;
+        } else {
+          updateData.partiallyReceivedAt = nowIso;
+        }
+        tx.update(requestRef, { ...updateData, updatedAt: nowIso });
+      });
       const updatedRequest = { ...request, ...updateData } as PurchaseRequest;
 
       if (progress.complete) {
@@ -752,7 +823,7 @@ export default function RequestDetail({ user }: { user: User }) {
         user,
         'order_received',
         progress.complete ? 'Recepció Completa' : 'Recepció Parcial',
-        { ...request, status: updatedRequest.status },
+        { ...request, status: updatedRequest.status } as PurchaseRequest,
         `${progress.complete ? 'Recepció completa' : 'Recepció parcial'}: ${deliveredNow.join(', ')}. Rebudes ${progress.received} de ${progress.ordered} unitats.${noteText ? ` Observació: ${noteText}` : ''}`,
         {
           delivered: deliveredNow,
@@ -838,7 +909,7 @@ export default function RequestDetail({ user }: { user: User }) {
   // Eliminació d'adjunt
   const handleDeleteAttachment = async (attachmentId: string) => {
     if (!request) return;
-    if (!window.confirm('Vols eliminar definitivament aquest document de l\'expedient?')) return;
+    // La confirmació ja la demana AttachmentList
     try {
       const att = attachments.find(a => a.id === attachmentId);
       await fileService.deleteFile(attachmentId, att?.storagePath);
@@ -970,7 +1041,7 @@ export default function RequestDetail({ user }: { user: User }) {
         user,
         'quote_selected',
         'Adjudicació de Pressupost',
-        { ...request, supplierName: quote.supplierName, finalAmount: quote.amount },
+        { ...request, supplierName: quote.supplierName, finalAmount: quote.amount } as PurchaseRequest,
         `S'ha adjudicat la compra al proveïdor "${quote.supplierName}" per un import de ${quote.amount}€.`,
         {
           quoteId: quote.id,
@@ -1018,13 +1089,10 @@ export default function RequestDetail({ user }: { user: User }) {
     try {
       const q = quotes.find(item => item.id === quoteId);
       await deleteDoc(doc(db, 'quotes', quoteId));
-      if (q?.isSelected && request) {
-        await updateRequest(request.id, {
-          supplierName: '',
-          supplierId: '',
-          finalAmount: undefined,
-          quotesCount: Math.max(0, quotes.length - 1)
-        });
+      if (request) {
+        await updateRequest(request.id, q?.isSelected
+          ? { supplierName: '', supplierId: '', finalAmount: deleteField(), quotesCount: Math.max(0, quotes.length - 1) }
+          : { quotesCount: Math.max(0, quotes.length - 1) });
       }
       toast.success('Oferta eliminada');
     } catch (err) {
@@ -1034,6 +1102,14 @@ export default function RequestDetail({ user }: { user: User }) {
   };
 
   const canApprove = workflowService.canUserApprove(user, request, centerResponsibleEmails);
+  // Retornar i rebutjar: no en esborranys/retornades (el sol·licitant només envia) ni un cop emesa
+  // la comanda (llavors es gestiona amb el proveïdor), excepte la supervisió global
+  const canReturnOrReject = canApprove
+    && !['esborrany', 'retornada', 'tancada', 'rebutjada'].includes(request.status)
+    && (!['comanda_emesa', 'rebuda'].includes(request.status) || workflowService.isWorkflowSupervisor(user));
+  // El sol·licitant (o la supervisió) pot editar un esborrany o una sol·licitud retornada
+  const canEditRequest = ['esborrany', 'retornada'].includes(request.status)
+    && (request.createdByUserId === user.id || request.requestingTechnicianId === user.id || workflowService.isWorkflowSupervisor(user));
   const detailItems = getRequestItems(request);
   const approvingCount = activeItems(detailItems).filter(it => !itemsToReject.has(it.id)).length;
   const activeCountDetail = activeItems(detailItems).length;
@@ -1409,13 +1485,24 @@ export default function RequestDetail({ user }: { user: User }) {
                   <div className="flex gap-3 mt-4">
                     {request.status !== 'tancada' && request.status !== 'rebutjada' && (
                       <>
-                        <button 
-                          disabled={isProcessing}
-                          onClick={() => handleAction('return')} 
-                          className="btn-secondary flex-1 py-3 text-[10px] font-black uppercase tracking-widest border-red-500/20 text-red-500 hover:bg-red-500/10 disabled:opacity-50"
-                        >
-                          Retornar
-                        </button>
+                        {canReturnOrReject && (
+                          <button 
+                            disabled={isProcessing}
+                            onClick={() => handleAction('return')} 
+                            className="btn-secondary flex-1 py-3 text-[10px] font-black uppercase tracking-widest border-red-500/20 text-red-500 hover:bg-red-500/10 disabled:opacity-50"
+                          >
+                            Retornar
+                          </button>
+                        )}
+                        {canEditRequest && (
+                          <button 
+                            disabled={isProcessing}
+                            onClick={() => navigate(`/compres/${request.id}/editar`)} 
+                            className="btn-secondary flex-1 py-3 text-[10px] font-black uppercase tracking-widest disabled:opacity-50"
+                          >
+                            Editar
+                          </button>
+                        )}
                         <button 
                           disabled={isProcessing}
                           onClick={() => handleAction('approve')} 
@@ -1428,7 +1515,7 @@ export default function RequestDetail({ user }: { user: User }) {
                       </>
                     )}
                   </div>
-                  {request.status !== 'tancada' && request.status !== 'rebutjada' && (
+                  {canReturnOrReject && (
                     <button 
                       disabled={isProcessing}
                       onClick={() => handleAction('reject')} 

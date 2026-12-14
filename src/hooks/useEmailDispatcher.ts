@@ -61,7 +61,8 @@ export function useEmailDispatcher() {
           areaUsers.forEach(u => additionalRecipients.add(u.email));
         } else {
           const globalUsers = users.filter(u =>
-            (u.role === role || (role === 'finances' && u.hierarchyLevel === 4) || (role === 'admin_compres' && u.hierarchyLevel === 5)) &&
+            // Per rol exacte: Compres i Comptabilitat comparteixen el nivell 5
+            (u.role === role || (role === 'finances' && u.hierarchyLevel === 4)) &&
             u.active !== false
           );
           globalUsers.forEach(u => additionalRecipients.add(u.email));
@@ -76,7 +77,12 @@ export function useEmailDispatcher() {
       if (e && !recipients.some(r => r.email === e)) recipients.push({ email: e, template: 'status' });
     });
 
-    const sendPromises = recipients.map(r => r.template === 'task'
+    // «Rebre notificacions per correu» desactivat: no rep avisos informatius
+    // (sí les tasques, que cal fer perquè el circuit avanci)
+    const optedOut = new Set(users.filter(u => u.notificationsEnabled === false).map(u => (u.email || '').toLowerCase().trim()));
+    const finalRecipients = recipients.filter(r => r.template === 'task' || !optedOut.has(r.email));
+
+    const sendPromises = finalRecipients.map(r => r.template === 'task'
       ? emailService.sendPendingApprovalNotification(
           request,
           r.email,

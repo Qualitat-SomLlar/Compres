@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useId } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { User as UserIcon, Search, Check, ChevronDown, UserPlus, Loader2, Building2 } from 'lucide-react';
 import { useUsers } from '../hooks/useUsers';
@@ -22,6 +22,10 @@ export default function UserSelector({ onSelect, selectedId, label, error, requi
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const listboxId = useId();
   const navigate = useNavigate();
 
   const selectedWorker = workers.find(w => w.id === selectedId);
@@ -41,8 +45,43 @@ export default function UserSelector({ onSelect, selectedId, label, error, requi
       }
     }
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
   }, []);
+
+  const close = (returnFocus = true) => {
+    setIsOpen(false);
+    if (returnFocus) triggerRef.current?.focus();
+  };
+
+  const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      setIsOpen(true);
+    } else if (e.key === 'Escape' && isOpen) {
+      e.preventDefault();
+      close();
+    }
+  };
+
+  // Navegació amb el teclat dins del desplegable (cercador + opcions)
+  const handleDropdownKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = optionRefs.current.findIndex(el => el === document.activeElement);
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      optionRefs.current[Math.min(filteredWorkers.length - 1, currentIndex + 1)]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (currentIndex <= 0) searchRef.current?.focus();
+      else optionRefs.current[currentIndex - 1]?.focus();
+    }
+  };
 
   return (
     <div className="space-y-2 relative" ref={wrapperRef}>
@@ -53,8 +92,15 @@ export default function UserSelector({ onSelect, selectedId, label, error, requi
       )}
       
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setIsOpen(!isOpen)}
+        onKeyDown={handleTriggerKeyDown}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? listboxId : undefined}
+        aria-label={label ? `${label}${selectedWorker ? `: ${selectedWorker.name}` : ''}` : undefined}
+        aria-invalid={error ? true : undefined}
         className={cn(
           "w-full flex items-center justify-between input-field text-left transition-all py-3",
           isOpen && "border-brand-primary shadow-sm shadow-brand-primary/10",
@@ -88,16 +134,22 @@ export default function UserSelector({ onSelect, selectedId, label, error, requi
         ) : (
           <span className="text-xs text-slate-600 font-medium italic">Selecciona un/a treballador/a</span>
         )}
-        <ChevronDown size={14} className={cn("text-slate-500 transition-transform shrink-0 ml-2", isOpen && "rotate-180")} />
+        <ChevronDown size={14} className={cn("text-slate-500 transition-transform shrink-0 ml-2", isOpen && "rotate-180")} aria-hidden="true" />
       </button>
 
       {isOpen && (
-        <div className="absolute z-50 w-full mt-2 bg-[#151c2c] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div
+          className="absolute z-50 w-full mt-2 bg-[#151c2c] border border-white/10 rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+          onKeyDown={handleDropdownKeyDown}
+        >
           <div className="p-3 border-b border-white/[0.05]">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" size={14} />
               <input
+                ref={searchRef}
                 type="text"
+                aria-label="Cerca de persones treballadores"
+                aria-controls={listboxId}
                 className="w-full bg-white/[0.02] border border-white/[0.05] rounded-xl pl-9 pr-4 py-2 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-brand-primary/50"
                 placeholder="Cerca per nom, correu o àrea..."
                 value={searchTerm}
@@ -107,7 +159,7 @@ export default function UserSelector({ onSelect, selectedId, label, error, requi
             </div>
           </div>
 
-          <div className="max-h-64 overflow-y-auto divide-y divide-white/[0.02]">
+          <div id={listboxId} role="listbox" aria-label={label || 'Persones treballadores'} className="max-h-64 overflow-y-auto divide-y divide-white/[0.02]">
             {loading ? (
               <div className="p-8 text-center flex flex-col items-center gap-2">
                 <Loader2 size={20} className="animate-spin text-brand-primary" />
@@ -115,24 +167,27 @@ export default function UserSelector({ onSelect, selectedId, label, error, requi
               </div>
             ) : filteredWorkers.length === 0 ? (
               <div className="p-8 text-center">
-                <p className="text-xs text-slate-600 font-medium">No s'han trobat treballadors/es</p>
+                <p className="text-xs text-slate-600 font-medium">No s'han trobat persones treballadores</p>
               </div>
             ) : (
-              filteredWorkers.map(worker => {
+              filteredWorkers.map((worker, index) => {
                 const roleConfig = getHierarchyRole(worker.hierarchyLevel ?? worker.role);
                 const areaName = getAreaName(worker.areaId);
 
                 return (
                   <button
                     key={worker.id}
+                    ref={el => { optionRefs.current[index] = el; }}
                     type="button"
+                    role="option"
+                    aria-selected={selectedId === worker.id}
                     onClick={() => {
                       onSelect(worker);
-                      setIsOpen(false);
                       setSearchTerm('');
+                      close();
                     }}
                     className={cn(
-                      "w-full flex items-center justify-between px-4 py-3 hover:bg-brand-primary/15 transition-colors group text-left",
+                      "w-full flex items-center justify-between px-4 py-3 hover:bg-brand-primary/15 focus-visible:bg-brand-primary/15 focus-visible:outline-none transition-colors group text-left",
                       selectedId === worker.id && "bg-brand-primary/5"
                     )}
                   >
@@ -177,7 +232,7 @@ export default function UserSelector({ onSelect, selectedId, label, error, requi
           </div>
           
           <div className="p-3 bg-white/[0.01] border-t border-white/[0.05]">
-            <button onClick={() => navigate('/admin')} className="w-full flex items-center justify-center gap-2 py-2 text-[10px] font-black text-slate-500 uppercase tracking-widest hover:text-white transition-colors">
+            <button type="button" onClick={() => navigate('/admin')} className="w-full flex items-center justify-center gap-2 py-2 text-[10px] font-black text-slate-500 uppercase tracking-widest hover:text-white transition-colors">
               <UserPlus size={12} />
               <span>Gestionar Directori de Personal</span>
             </button>

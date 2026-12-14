@@ -8,7 +8,7 @@ import {
   assertSucceeds,
   type RulesTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, deleteField, collection, query, where, getDocs } from 'firebase/firestore';
 
 let env: RulesTestEnvironment;
 
@@ -23,6 +23,7 @@ const PROFILES: Record<string, Profile> = {
   finances: { role: 'finances', hierarchyLevel: 4, areaId: 'admin_finances' },
   compres: { role: 'admin_compres', hierarchyLevel: 5, areaId: 'admin_finances' },
   comptable: { role: 'comptabilitat', hierarchyLevel: 5, areaId: 'admin_finances' },
+  gerencia: { role: 'gerencia', hierarchyLevel: 6, areaId: 'direccio_general' },
 };
 
 const asUser = (uid: string) =>
@@ -126,6 +127,7 @@ describe('circuit d\'aprovació', () => {
 
   test('aprovació parcial: qui valida pot marcar articles com a no aprovats', async () => {
     await seed('pendent_coordinacio');
+    await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'purchaseRequests', 'r1'), { estimatedAmount: 210 }));
     await assertSucceeds(approve('coordTics', 'pendent_direccio', {
       coordinationApprovedAt: 't1',
       items: [{ id: 'a', description: 'Auriculars', quantity: 3, unitPrice: 20, status: 'activa' },
@@ -193,6 +195,22 @@ describe('expedients reals (amb molts camps)', () => {
   test('recepció pel responsable del centre', async () => {
     await seedBig('comanda_emesa');
     await assertSucceeds(update('altre', { status: 'rebuda', receivedAt: 't1' }));
+  });
+  test('aprovació parcial amb articles (expedient gran)', async () => {
+    const items = Array.from({ length: 8 }, (_, i) => ({ id: 'i' + i, description: 'Article ' + i, quantity: 2, unitPrice: 10, status: 'activa' }));
+    await seedBig('pendent_coordinacio', { items, estimatedAmount: 160, observations: 'historial previ' });
+    await assertSucceeds(update('coordTics', {
+      status: 'pendent_direccio', coordinationApprovedAt: 't1', coordinationApprovedBy: 'C', coordinationApproverRole: 'coordinacio',
+      items: items.map((it, i) => (i === 0 ? { ...it, status: 'rebutjada' } : it)), estimatedAmount: 140, requiresThreeQuotes: false,
+      observations: 'historial previ\n\n[comentari]',
+    }));
+  });
+  test('retorn amb esborrat de signatures (expedient gran)', async () => {
+    await seedBig('pendent_finances', { coordinationApprovedAt: 't0', areaDirectionApprovedAt: 't0', observations: 'h' });
+    await assertSucceeds(update('finances', {
+      status: 'retornada', lastReturnComment: 'x', lastReturnedBy: 'F', lastReturnedRole: 'finances', lastReturnedAt: 't1',
+      coordinationApprovedAt: deleteField(), areaDirectionApprovedAt: deleteField(), observations: 'h\n\nx',
+    }));
   });
   test('tancament per Comptabilitat', async () => {
     await seedBig('rebuda');
@@ -350,9 +368,10 @@ describe('dades mestres', () => {
     await assertFails(setDoc(doc(asUser('tecnic1'), 'suppliers', 's1'), { name: 'X' }));
     await assertSucceeds(setDoc(doc(asUser('finances'), 'suppliers', 's1'), { name: 'X' }));
   });
-  test('els logs d\'auditoria no es poden modificar', async () => {
+  test('els logs d\'auditoria no es poden crear ni modificar des del client', async () => {
     await seed('esborrany');
-    await assertSucceeds(setDoc(doc(asUser('tecnic1'), 'auditLogs', 'l1'), { action: 'x' }));
+    await assertFails(setDoc(doc(asUser('tecnic1'), 'auditLogs', 'l1'), { action: 'x' }));
+    await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'auditLogs', 'l1'), { action: 'x' }));
     await assertFails(updateDoc(doc(asUser('finances'), 'auditLogs', 'l1'), { action: 'y' }));
   });
 });
@@ -432,5 +451,156 @@ describe('registre de correus', () => {
     await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'emailLogs', 'e1'), entry('coordTics')));
     await assertFails(getDoc(doc(asUser('coordTics'), 'emailLogs', 'e1')));
     await assertFails(getDoc(doc(asUser('finances'), 'emailLogs', 'e1')));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Revisió de seguretat (2026-12): escalada de rols, comptes inactius, cobertura i dades personals
+// ---------------------------------------------------------------------------
+const setProfile = (uid: string, data: Record<string, unknown>) =>
+  env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'users', uid), data));
+const setRequest = (data: Record<string, unknown>) =>
+  env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), 'purchaseRequests', 'r1'), data));
+
+describe('gestió de persones usuàries (sense escalada de rols)', () => {
+  test('Finances i Comptabilitat no es poden fer superadmin', async () => {
+    await seed('pendent_coordinacio');
+    await assertFails(updateDoc(doc(asUser('finances'), 'users', 'finances'), { role: 'superadmin' }));
+    await assertFails(updateDoc(doc(asUser('comptable'), 'users', 'comptable'), { hierarchyLevel: 99 }));
+  });
+  test('Compres dona d\'alta i edita persones de nivell igual o inferior', async () => {
+    await seed('pendent_coordinacio');
+    await assertSucceeds(setDoc(doc(asUser('compres'), 'users', 'nova@somllar.cat'),
+      { email: 'nova@somllar.cat', role: 'coordinacio', hierarchyLevel: 2, areaId: 'tics', active: true }));
+    await assertSucceeds(updateDoc(doc(asUser('compres'), 'users', 'tecnic1'), { role: 'coordinacio', hierarchyLevel: 2 }));
+  });
+  test('Compres no pot donar rols superiors al seu ni de superadministració', async () => {
+    await seed('pendent_coordinacio');
+    await assertFails(setDoc(doc(asUser('compres'), 'users', 'x@somllar.cat'),
+      { email: 'x@somllar.cat', role: 'superadmin', hierarchyLevel: 99, active: true }));
+    await assertFails(updateDoc(doc(asUser('compres'), 'users', 'tecnic1'), { role: 'gerencia', hierarchyLevel: 6 }));
+    await assertFails(updateDoc(doc(asUser('compres'), 'users', 'gerencia'), { areaId: 'tics' }));
+  });
+  test('ningú canvia el seu propi rol, nivell o estat', async () => {
+    await seed('pendent_coordinacio');
+    await assertFails(updateDoc(doc(asUser('compres'), 'users', 'compres'), { hierarchyLevel: 4 }));
+    await assertFails(updateDoc(doc(asUser('gerencia'), 'users', 'gerencia'), { active: false }));
+  });
+});
+
+describe('comptes desactivats', () => {
+  test('una persona desactivada no llegeix ni aprova', async () => {
+    await seed('pendent_coordinacio');
+    await setProfile('coordTics', { active: false });
+    await assertFails(getDoc(doc(asUser('coordTics'), 'purchaseRequests', 'r1')));
+    await assertFails(updateDoc(doc(asUser('coordTics'), 'purchaseRequests', 'r1'),
+      { status: 'pendent_direccio', coordinationApprovedAt: 't1', updatedAt: 't1' }));
+  });
+});
+
+describe('cobertura i sol·licitant', () => {
+  const update = (uid: string, data: Record<string, unknown>) =>
+    updateDoc(doc(asUser(uid), 'purchaseRequests', 'r1'), { updatedAt: 't1', ...data });
+
+  test('la direcció de l\'àrea pot validar el pas de coordinació', async () => {
+    await seed('pendent_coordinacio');
+    await assertSucceeds(update('dirTics', { status: 'pendent_direccio', coordinationApprovedAt: 't1' }));
+  });
+  test('posar Finances com a sol·licitant no salta l\'aprovació de Finances', async () => {
+    await seed('pendent_coordinacio');
+    const base = { areaId: 'tics', createdByUserId: 'coordTics', requestingTechnicianId: 'finances', updatedAt: 't0' };
+    await assertFails(setDoc(doc(asUser('coordTics'), 'purchaseRequests', 'r2'), { ...base, status: 'aprovada' }));
+    await assertSucceeds(setDoc(doc(asUser('coordTics'), 'purchaseRequests', 'r3'), { ...base, status: 'pendent_finances' }));
+  });
+  test('un cop emesa la comanda, el centre no la pot retornar; la supervisió sí', async () => {
+    await seed('comanda_emesa');
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), 'centers', 'c1'), { name: 'Centre', responsibleEmails: ['altre@somllar.cat'] });
+    });
+    await setRequest({ destinationCenterId: 'c1' });
+    await assertFails(update('altre', { status: 'retornada', lastReturnComment: 'x' }));
+    await assertSucceeds(update('compres', { status: 'retornada', lastReturnComment: 'x' }));
+  });
+  test('en retornar s\'esborren les signatures anteriors', async () => {
+    await seed('pendent_direccio');
+    await setRequest({ coordinationApprovedAt: 't0', coordinationApprovedBy: 'C' });
+    await assertSucceeds(update('dirTics', {
+      status: 'retornada', lastReturnComment: 'x', coordinationApprovedAt: deleteField(), coordinationApprovedBy: deleteField(),
+    }));
+  });
+  test('qui aprova no pot encarir la compra', async () => {
+    await seed('pendent_coordinacio');
+    await setRequest({ estimatedAmount: 100, requiresThreeQuotes: false });
+    await assertFails(update('coordTics', { status: 'pendent_direccio', coordinationApprovedAt: 't1', estimatedAmount: 9000 }));
+  });
+  test('l\'historial d\'observacions no es pot esborrar', async () => {
+    await seed('pendent_coordinacio');
+    await setRequest({ observations: 'historial llarg' });
+    await assertFails(update('coordTics', { status: 'pendent_direccio', coordinationApprovedAt: 't1', observations: '' }));
+  });
+});
+
+describe('edició d\'esborranys i sol·licituds retornades', () => {
+  test('el sol·licitant edita les dades; ningú més', async () => {
+    await seed('retornada');
+    await assertSucceeds(updateDoc(doc(asUser('tecnic1'), 'purchaseRequests', 'r1'),
+      { itemDescription: 'Nova descripció', estimatedAmount: 50, updatedAt: 't1' }));
+    await assertFails(updateDoc(doc(asUser('altre'), 'purchaseRequests', 'r1'), { itemDescription: 'x', updatedAt: 't1' }));
+  });
+  test('en editar no es poden fixar signatures ni canviar l\'estat', async () => {
+    await seed('esborrany');
+    await assertFails(updateDoc(doc(asUser('tecnic1'), 'purchaseRequests', 'r1'), { financeApprovedAt: 't1', updatedAt: 't1' }));
+  });
+});
+
+describe('adjunts: només les persones implicades', () => {
+  const seedAttachment = () => env.withSecurityRulesDisabled(ctx =>
+    setDoc(doc(ctx.firestore(), 'attachments', 'a1'), { purchaseRequestId: 'r1', fileName: 'f.pdf', uploadedByUserId: 'tecnic1' }));
+
+  test('el sol·licitant i la coordinació de l\'àrea els veuen; una persona aliena no', async () => {
+    await seed('pendent_coordinacio');
+    await seedAttachment();
+    await assertSucceeds(getDoc(doc(asUser('tecnic1'), 'attachments', 'a1')));
+    await assertSucceeds(getDoc(doc(asUser('coordTics'), 'attachments', 'a1')));
+    await assertFails(getDoc(doc(asUser('altre'), 'attachments', 'a1')));
+    await assertFails(getDoc(doc(asUser('coordSocial'), 'attachments', 'a1')));
+  });
+  test('la consulta per expedient funciona per a qui hi està implicat', async () => {
+    await seed('pendent_coordinacio');
+    await seedAttachment();
+    await assertSucceeds(getDocs(query(collection(asUser('tecnic1'), 'attachments'), where('purchaseRequestId', '==', 'r1'))));
+    await assertFails(getDocs(query(collection(asUser('altre'), 'attachments'), where('purchaseRequestId', '==', 'r1'))));
+  });
+  test('no s\'adjunten documents a expedients tancats', async () => {
+    await seed('tancada');
+    await assertFails(setDoc(doc(asUser('tecnic1'), 'attachments', 'a2'), { purchaseRequestId: 'r1', uploadedByUserId: 'tecnic1' }));
+  });
+});
+
+describe('comptador de codis', () => {
+  const ref = (uid: string) => doc(asUser(uid), 'counters', 'purchaseRequests-2026');
+  test('només puja d\'un en un i només qui pot crear sol·licituds', async () => {
+    await seed('pendent_coordinacio');
+    await assertSucceeds(setDoc(ref('coordTics'), { value: 5, updatedAt: 't' }));
+    await assertFails(updateDoc(ref('coordTics'), { value: 7, updatedAt: 't' }));
+    await assertSucceeds(updateDoc(ref('coordTics'), { value: 6, updatedAt: 't' }));
+    await assertFails(updateDoc(ref('tecnic1'), { value: 7, updatedAt: 't' }));
+  });
+});
+
+describe('notificacions i registre d\'activitat', () => {
+  test('una notificació només es marca com a llegida', async () => {
+    await seed('pendent_coordinacio');
+    await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'notifications', 'n1'),
+      { userId: 'tecnic1', title: 't', message: 'm', type: 'info', read: false, createdAt: 't' }));
+    await assertSucceeds(updateDoc(doc(asUser('tecnic1'), 'notifications', 'n1'), { read: true }));
+    await assertFails(updateDoc(doc(asUser('tecnic1'), 'notifications', 'n1'), { userId: 'altre' }));
+  });
+  test('no es pot registrar activitat amb el correu d\'una altra persona', async () => {
+    await seed('pendent_coordinacio');
+    await assertFails(setDoc(doc(asUser('tecnic1'), 'activityLogs', 'l1'),
+      { userId: 'tecnic1', userEmail: 'gerencia@somllar.cat', userName: 'Gerència', type: 'x', createdAt: 't' }));
+    await assertSucceeds(setDoc(doc(asUser('tecnic1'), 'activityLogs', 'l2'),
+      { userId: 'tecnic1', userEmail: 'tecnic1@somllar.cat', userName: 'Tècnic', type: 'x', createdAt: 't' }));
   });
 });

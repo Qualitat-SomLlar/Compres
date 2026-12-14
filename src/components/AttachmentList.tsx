@@ -14,6 +14,12 @@ interface AttachmentListProps {
 export default function AttachmentList({ attachments, onDelete, canDelete, readOnly }: AttachmentListProps) {
   const isLink = (url: string) => url.startsWith('http://') || url.startsWith('https://');
 
+  const handleDelete = (file: Attachment) => {
+    if (!onDelete) return;
+    if (!window.confirm(`Vols eliminar el document «${file.fileName}»? Aquesta acció no es pot desfer.`)) return;
+    onDelete(file.id);
+  };
+
   const getIcon = (mimeType: string, url: string) => {
     if (isLink(url) && !url.startsWith('data:')) return <ExternalLink size={20} />;
     if (mimeType.startsWith('image/')) return <ImageIcon size={20} />;
@@ -69,12 +75,14 @@ export default function AttachmentList({ attachments, onDelete, canDelete, readO
               </span>
             </div>
 
-            <div className="flex items-center gap-2 mt-4 opacity-0 group-hover:opacity-100 transition-all">
+            {/* Accions sempre visibles en pantalles petites (tàctils) i amb el focus del teclat */}
+            <div className="flex items-center gap-2 mt-4 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-all">
               <a 
                 href={file.downloadURL} 
                 download={file.fileName}
                 target="_blank" 
                 rel="noopener noreferrer"
+                aria-label={`Descarregar o veure ${file.fileName}`}
                 className="flex items-center gap-2 px-3 py-1.5 bg-brand-primary/10 text-brand-primary hover:bg-brand-primary hover:text-white rounded-lg text-[10px] font-black uppercase tracking-widest transition-all"
               >
                 <Download size={12} />
@@ -82,7 +90,10 @@ export default function AttachmentList({ attachments, onDelete, canDelete, readO
               </a>
               {!readOnly && onDelete && (!canDelete || canDelete(file)) && (
                 <button 
-                  onClick={() => onDelete(file.id)}
+                  type="button"
+                  onClick={() => handleDelete(file)}
+                  aria-label={`Eliminar ${file.fileName}`}
+                  title="Eliminar document"
                   className="p-1.5 text-slate-600 hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-all"
                 >
                   <Trash2 size={16} />

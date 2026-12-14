@@ -3,16 +3,27 @@ import { collection, onSnapshot, query, doc, setDoc, updateDoc, deleteDoc } from
 import { db } from '../lib/firebase';
 import { HierarchyRoleConfig } from '../types';
 import { HIERARCHY_ROLES as DEFAULT_ROLES } from '../constants';
+import { useAuth } from '../contexts/AuthContext';
+import { workflowService } from '../services/workflowService';
 
 export function useHierarchyLevels() {
   const [hierarchyLevels, setHierarchyLevels] = useState<HierarchyRoleConfig[]>(DEFAULT_ROLES);
   const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  // Només un perfil d'administració pot inicialitzar la col·lecció (les regles ho exigeixen)
+  const isAdmin = workflowService.isAdminProfile(user || undefined);
 
   useEffect(() => {
     const q = query(collection(db, 'hierarchyLevels'));
 
     const unsubscribe = onSnapshot(q, async (snapshot) => {
       if (snapshot.empty) {
+        if (!isAdmin) {
+          // Sense permisos d'administració: fem servir els nivells per defecte sense escriure res
+          setHierarchyLevels(DEFAULT_ROLES);
+          setLoading(false);
+          return;
+        }
         // Auto-seed amb els rols jeràrquics per defecte si encara no s'ha creat la col·lecció
         try {
           const now = new Date().toISOString();
@@ -65,7 +76,7 @@ export function useHierarchyLevels() {
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [isAdmin]);
 
   const getHierarchyRole = (roleOrLevel?: string | number): HierarchyRoleConfig => {
     if (typeof roleOrLevel === 'number') {

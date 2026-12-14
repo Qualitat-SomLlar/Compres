@@ -361,7 +361,8 @@ function AppContent() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/compres" element={<RequestsList user={user} />} />
-          <Route path="/compres/nova" element={<NewRequest user={user} />} />
+          <Route path="/compres/nova" element={<NewRequest key="new" user={user} />} />
+          <Route path="/compres/:id/editar" element={<NewRequest key="edit" user={user} />} />
           <Route path="/compres/:id" element={<RequestDetail user={user} />} />
           <Route path="/proveidors" element={<SupplierManager />} />
           <Route path="/informes" element={<Reports />} />

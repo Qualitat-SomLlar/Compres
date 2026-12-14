@@ -14,7 +14,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import StatusBadge from '../components/StatusBadge';
-import { STATUS_LABELS, CATEGORIES, getAreaName as fallbackGetAreaName } from '../constants';
+import { STATUS_LABELS, CATEGORIES, getAreaName as fallbackGetAreaName, normalizeAreaId } from '../constants';
 import { cn } from '../lib/utils';
 import { importExportService } from '../services/importExportService';
 import { useRequests } from '../hooks/useRequests';
@@ -38,7 +38,7 @@ export default function Reports() {
                           (r.code || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
                           r.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
                           (r.requestingTechnicianName || '').toLowerCase().includes(searchTerm.toLowerCase());
-      const matchesArea = selectedArea === 'all' || r.areaId === selectedArea;
+      const matchesArea = selectedArea === 'all' || normalizeAreaId(r.areaId) === normalizeAreaId(selectedArea);
       const matchesStatus = selectedStatus === 'all' || r.status === selectedStatus;
       
       let matchesDate = true;
@@ -56,7 +56,11 @@ export default function Reports() {
 
   const stats = useMemo(() => {
     const total = filteredData.length;
-    const amount = filteredData.reduce((acc, curr) => acc + (curr.estimatedAmount || 0), 0);
+    // L'import acumulat no compta esborranys ni sol·licituds rebutjades o retornades
+    const excludedForAmount = ['esborrany', 'rebutjada', 'retornada'];
+    const amount = filteredData
+      .filter(r => !excludedForAmount.includes(r.status))
+      .reduce((acc, curr) => acc + ((curr.finalAmount ?? curr.estimatedAmount) || 0), 0);
     const critical = filteredData.filter(r => r.urgency === 'critica').length;
     
     // Càlcul real del Lead Time mitjà dels expedients rebuts o tancats
@@ -68,7 +72,7 @@ export default function Reports() {
     return [
       { label: 'Total Sol·licituds', value: total, icon: <BarChart3 className="text-blue-500" />, trend: 'Actual' },
       { label: 'Import Acumulat', value: `${amount.toLocaleString()} €`, icon: <TrendingUp className="text-emerald-500" />, trend: 'Pressupostat' },
-      { label: 'Temps mitjà (dies)', value: avgLeadTime, icon: <Clock className="text-amber-500" />, trend: 'Lead time' },
+      { label: 'Temps mitjà (dies laborables)', value: avgLeadTime, icon: <Clock className="text-amber-500" />, trend: 'Lead time' },
       { label: 'Alertes Crítiques', value: critical, icon: <AlertTriangle className="text-red-500" />, trend: critical > 0 ? 'Atenció' : 'Òptim' },
     ];
   }, [filteredData]);
@@ -191,7 +195,7 @@ export default function Reports() {
             >
               <option value="all">Tot l'Històric</option>
               <option value="30d">Últims 30 dies</option>
-              <option value="90d">Últims 90 dies (Quadrimestre)</option>
+              <option value="90d">Últims 90 dies (Trimestre)</option>
               <option value="year">Darrer any</option>
             </select>
 

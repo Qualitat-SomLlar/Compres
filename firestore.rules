@@ -32,25 +32,33 @@ service cloud.firestore {
     function area(u) { return string(u.get('areaId', '')).lower(); }
 
     // Rols (requereixen que l'usuari ja sigui corporatiu: es comprova a les regles)
-    function isSuperAdminU(u) {
+    // Perfil actiu: un compte desactivat perd l'accés encara que tingui la sessió oberta
+    function activeU(u) { return u.get('active', true) != false; }
+    function isSuperAdminEmail() {
       return userEmail() in [
                'secretaria@somllar.cat',
                'secretariadq@somllar.cat',
                'lito@somllar.cat',
                'admin@somllar.cat'
-             ]
-          || rol(u) in ['superadmin', 'admin']
-          || lvl(u) == 99;
+             ];
+    }
+    // Rol de superadministració segons el perfil (sense mirar el correu de qui fa la petició)
+    function isSuperAdminProfile(p) { return rol(p) in ['superadmin', 'admin'] || lvl(p) == 99; }
+    function isSuperAdminU(u) {
+      return isSuperAdminEmail() || (activeU(u) && isSuperAdminProfile(u));
     }
     function isAdminU(u) {
       return isSuperAdminU(u)
-          || rol(u) in ['admin_compres', 'finances', 'gerencia']
-          || lvl(u) in [4, 5, 6, 99]
-          || userEmail() in ['finances@somllar.cat', 'compres@somllar.cat', 'administracio@somllar.cat'];
+          || (activeU(u) && (rol(u) in ['admin_compres', 'finances', 'gerencia'] || lvl(u) in [4, 5, 6]));
+    }
+    // Gestió de persones usuàries (Administració): Compres, Gerència i Superadmin, com a l'aplicació
+    function isUserManagerU(u) {
+      return isSuperAdminU(u) || (activeU(u) && (rol(u) in ['admin_compres', 'gerencia'] || lvl(u) == 6));
     }
     // Supervisió global del circuit (equivalent a workflowService.isWorkflowSupervisor)
+    function isSupervisorProfile(p) { return isSuperAdminProfile(p) || lvl(p) == 6 || rol(p) in ['gerencia', 'admin_compres']; }
     function isSupervisorU(u) {
-      return isSuperAdminU(u) || lvl(u) == 6 || rol(u) in ['gerencia', 'admin_compres'];
+      return isSuperAdminU(u) || (activeU(u) && isSupervisorProfile(u));
     }
     function isCoordinatorU(u) { return lvl(u) == 2 || rol(u) in ['coordinacio', 'coordinador']; }
     function isAreaDirectorU(u) { return lvl(u) == 3 || rol(u) in ['direccio_area', 'direccio', 'responsablearea']; }
@@ -61,6 +69,8 @@ service cloud.firestore {
     // Versions d'ús directe (una sola lectura del perfil per crida)
     function isSuperAdmin() { return isCorporate() && isSuperAdminU(getUserData()); }
     function isAdmin() { return isCorporate() && isAdminU(getUserData()); }
+    // Compte corporatiu amb perfil actiu (o encara sense perfil: primer accés)
+    function isMember() { return isCorporate() && activeU(getUserData()); }
 
     function onlyChanges(keys) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
@@ -85,6 +95,13 @@ service cloud.firestore {
           && userEmail() in get(/databases/$(database)/documents/centers/$(centerId)).data.get('responsibleEmails', []));
     }
 
+    // Persones implicades en un expedient: hi poden veure i afegir documents (dades personals)
+    function canSeeRequestU(u, req) {
+      return isRequester(req) || isHighLevelU(u) || isSupervisorProfile(u) || isAccountingU(u)
+        || ((isCoordinatorU(u) || isAreaDirectorU(u)) && sameArea(u, req))
+        || isCenterResponsible(req);
+    }
+
     // Només Coordinació (N2) o càrrecs superiors creen sol·licituds (workflowService.canCreateRequest)
     function canCreateU(u) {
       return isCoordinatorU(u) || isAreaDirectorU(u) || isFinanceU(u)
@@ -93,7 +110,7 @@ service cloud.firestore {
     // Fase on entra una sol·licitud en enviar-la (workflowService.getInitialStatus):
     // cada càrrec se salta el seu nivell i els inferiors; els d'àrea, només a la pròpia àrea.
     function startStatus(u, req) {
-      return (isFinanceU(u) || isHighLevelU(u) || isAccountingU(u) || isSupervisorU(u)) ? 'aprovada'
+      return (isFinanceU(u) || isHighLevelU(u) || isAccountingU(u) || isSupervisorProfile(u)) ? 'aprovada'
         : !sameArea(u, req) ? 'pendent_coordinacio'
         : isAreaDirectorU(u) ? 'pendent_finances'
         : isCoordinatorU(u) ? 'pendent_direccio'
@@ -104,10 +121,13 @@ service cloud.firestore {
       return id is string && id != '' && exists(/databases/$(database)/documents/users/$(id))
         ? get(/databases/$(database)/documents/users/$(id)).data : {};
     }
+    // El càrrec de la persona sol·licitant (quan no és qui envia) estalvia validacions d'àrea,
+    // però mai l'aprovació de Finances
+    function capAtFinances(s) { return s == 'aprovada' ? 'pendent_finances' : s; }
     // Compta el càrrec més alt entre qui envia, qui va registrar la sol·licitud i la persona sol·licitant
     function validSubmitTarget(u, req, t) {
       return t == 'pendent_coordinacio' || t == startStatus(u, req)
-        || t == startStatus(profileOf(req.get('requestingTechnicianId', '')), req)
+        || t == capAtFinances(startStatus(profileOf(req.get('requestingTechnicianId', '')), req))
         || t == startStatus(profileOf(req.get('createdByUserId', '')), req);
     }
 
@@ -115,7 +135,8 @@ service cloud.firestore {
     function canActOnStep(u, req) {
       let s = req.status;
       return (s in ['esborrany', 'retornada'] && isRequester(req))
-        || (s == 'pendent_coordinacio' && isCoordinatorU(u) && sameArea(u, req))
+        // La direcció de l'àrea també pot validar el pas de coordinació (p. ex. àrees sense N2 actiu)
+        || (s == 'pendent_coordinacio' && (isCoordinatorU(u) || isAreaDirectorU(u)) && sameArea(u, req))
         || (s == 'pendent_direccio' && isAreaDirectorU(u) && sameArea(u, req))
         || (s in ['pendent_finances', 'aprovada'] && isFinanceU(u))
         || (s == 'comanda_emesa' && (isCenterResponsible(req) || isHighLevelU(u)))
@@ -129,8 +150,8 @@ service cloud.firestore {
         || (s == 'pendent_direccio' && t in ['pendent_finances', 'retornada', 'rebutjada'])
         || (s == 'pendent_finances' && t in ['aprovada', 'retornada', 'rebutjada'])
         || (s == 'aprovada' && t in ['comanda_emesa', 'retornada', 'rebutjada'])
-        || (s == 'comanda_emesa' && t in ['rebuda', 'retornada', 'rebutjada'])
-        || (s == 'rebuda' && t in ['tancada', 'retornada', 'rebutjada']);
+        || (s == 'comanda_emesa' && t == 'rebuda')
+        || (s == 'rebuda' && t == 'tancada');
     }
 
     // Camps que es poden tocar en qualsevol canvi d'estat
@@ -156,6 +177,25 @@ service cloud.firestore {
         : s == 'rebuda' ? ['closedAt']
         : [];
     }
+    // Signatures de validació: s'esborren quan l'expedient es retorna per esmena
+    function signatureFields() {
+      return ['coordinationApprovedAt', 'coordinationComment', 'coordinationApprovedBy', 'coordinationApproverRole',
+              'areaDirectionApprovedAt', 'areaDirectionComment', 'areaDirectionApprovedBy', 'areaDirectionApproverRole',
+              'financeApprovedAt', 'financeComment', 'financeApprovedBy', 'financeApproverRole'];
+    }
+    // Camps que el sol·licitant pot editar mentre l'expedient és esborrany o retornat
+    function editableFields() {
+      return ['items', 'estimatedAmount', 'requiresThreeQuotes', 'itemDescription', 'justification', 'urgency', 'deadline',
+              'projectId', 'projectName', 'analyticCode', 'category', 'subcategory', 'purchaseType', 'areaId', 'areaName',
+              'destinationCenterId', 'destinationCenterName', 'deliveryCenterId', 'deliveryCenterName', 'receiverEmail',
+              'requestingTechnicianId', 'requestingTechnicianName', 'requestingTechnicianEmail',
+              'supplierId', 'supplierName', 'productUrl', 'attachmentsCount', 'updatedAt'];
+    }
+    // L'historial d'observacions només creix
+    function observationsOk() {
+      return string(request.resource.data.get('observations', '')).size() >= string(resource.data.get('observations', '')).size();
+    }
+
     // Camps que no es poden fixar en crear una sol·licitud
     function approvalFields() {
       // Llista explícita: els camps de fase també inclouen 'items' i 'estimatedAmount', que sí es fixen en crear
@@ -168,7 +208,7 @@ service cloud.firestore {
     // Pressupostos comparatius i adjudicació: el sol·licitant mentre no s'ha aprovat
     // la coordinació, qui aprova la fase actual, o la supervisió global.
     function canManageQuotesOn(u, req) {
-      return isSupervisorU(u)
+      return isSupervisorProfile(u)
         || (isRequester(req) && req.status in ['esborrany', 'retornada', 'pendent_coordinacio'])
         || (req.status in ['pendent_coordinacio', 'pendent_direccio', 'pendent_finances'] && canActOnStep(u, req));
     }
@@ -185,21 +225,30 @@ service cloud.firestore {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
       let s = resource.data.status;
       let t = request.resource.data.status;
-      return isSupervisorU(u)
-        // Comptadors de documents i pressupostos
-        || changed.hasOnly(['attachmentsCount', 'quotesCount', 'updatedAt'])
+      // (La superadministració per correu ja la cobreix la regla comodí: aquí només el perfil)
+      return activeU(u) && (isSupervisorProfile(u) || canUpdateRequestAsMember(u, changed, s, t));
+    }
+    function canUpdateRequestAsMember(u, changed, s, t) {
+      return (!changed.hasAny(['observations']) || observationsOk()) && (
+        // Comptadors de documents i pressupostos (persones implicades)
+        (changed.hasOnly(['attachmentsCount', 'quotesCount', 'updatedAt']) && canSeeRequestU(u, resource.data))
+        // Edició de l'esborrany o de l'expedient retornat pel sol·licitant
+        || (s in ['esborrany', 'retornada'] && t == s && isRequester(resource.data)
+            && changed.hasOnly(editableFields()))
         // Adjudicació / retirada d'un pressupost
         || (changed.hasOnly(['supplierId', 'supplierName', 'finalAmount', 'quotesCount', 'updatedAt'])
             && canManageQuotesOn(u, resource.data))
         // Avanç, retorn o rebuig dins del circuit d'aprovació
         || (validTransition(s, t)
             && canActOnStep(u, resource.data)
-            && changed.hasOnly(workflowFields().concat(stepFields(s)))
+            && changed.hasOnly(workflowFields().concat(stepFields(s)).concat(t == 'retornada' ? signatureFields() : []))
+            // Qui valida pot excloure articles, però no encarir la compra (versió lleugera: límit de 1.000 expressions)
+            && (!changed.hasAny(['estimatedAmount']) || request.resource.data.estimatedAmount <= resource.data.get('estimatedAmount', 0))
             && (!(s in ['esborrany', 'retornada']) || validSubmitTarget(u, resource.data, t)))
         // Entrega parcial: la comanda continua emesa, només canvien les unitats rebudes
         || (s == 'comanda_emesa' && t == 'comanda_emesa'
             && canActOnStep(u, resource.data)
-            && changed.hasOnly(['items', 'partiallyReceivedAt', 'observations', 'updatedAt']));
+            && changed.hasOnly(['items', 'partiallyReceivedAt', 'observations', 'updatedAt'])));
     }
 
     match /{allPaths=**} {
@@ -237,54 +286,87 @@ service cloud.firestore {
             && request.resource.data.get('areaId', '') == preRegData().get('areaId', ''))
         );
     }
+    // Nivell efectiu d'un perfil: el desat o, si no n'hi ha, el que correspon al seu rol
+    function levelOfProfile(p) {
+      return lvl(p) != 0 ? lvl(p)
+        : rol(p) in ['superadmin', 'admin'] ? 99
+        : rol(p) == 'gerencia' ? 6
+        : rol(p) in ['admin_compres', 'comptabilitat'] ? 5
+        : rol(p) in ['finances', 'finanzas', 'administracio'] ? 4
+        : rol(p) in ['direccio_area', 'direccio', 'responsablearea'] ? 3
+        : rol(p) in ['coordinacio', 'coordinador'] ? 2
+        : 1;
+    }
+    // Rol de superadministració, o un nivell per sobre del de qui gestiona
+    function privilegedFor(u, data) {
+      return isSuperAdminProfile(data) || levelOfProfile(data) > levelOfProfile(u);
+    }
+    // Gestió de persones per Compres o Gerència: mai rols de superadministració ni nivells superiors
+    // al propi, ni canvis en el seu propi rol, nivell o estat
+    function canManageUserU(u, userId) {
+      return isUserManagerU(u)
+        && !privilegedFor(u, request.resource.data)
+        && (resource == null || !privilegedFor(u, resource.data))
+        && (request.auth.uid != userId || resource == null || !selfEditsProtected());
+    }
     match /users/{userId} {
       allow read: if isCorporate();
-      allow create: if isAdmin() || validSelfCreate(userId);
-      allow update: if isAdmin() ||
-        (request.auth.uid == userId && isCorporate() && !selfEditsProtected());
+      allow create: if isSuperAdmin() || (isCorporate() && canManageUserU(getUserData(), userId)) || validSelfCreate(userId);
+      allow update: if isSuperAdmin() || (isCorporate() && canManageUserU(getUserData(), userId)) ||
+        (request.auth.uid == userId && isMember() && !selfEditsProtected());
       // L'usuari pot esborrar el seu propi pre-registre (ID = correu) un cop migrat
-      allow delete: if isAdmin() || (isCorporate() && userId == userEmail());
+      allow delete: if isSuperAdmin()
+        || (isCorporate() && isUserManagerU(getUserData()) && !privilegedFor(getUserData(), resource.data))
+        || (isCorporate() && userId == userEmail());
     }
 
     // Purchase Requests
     match /purchaseRequests/{requestId} {
-      allow read: if isCorporate();
+      allow read: if isMember();
 
       // Una sol·licitud neix com a esborrany o a la fase que correspon al càrrec de qui la crea (N2 o superior)
-      allow create: if isCorporate()
+      allow create: if isMember()
         && request.resource.data.createdByUserId == request.auth.uid
         && canCreateRequest(getUserData(), request.resource.data)
         && !request.resource.data.keys().hasAny(approvalFields());
 
       allow update: if isCorporate() && canUpdateRequest(getUserData());
 
-      // Subcol·leccions d'adjunts i pressupostos (no les fa servir l'aplicació)
-      match /attachments/{attachmentId} {
-        allow read: if isCorporate();
-        allow write: if isCorporate() && isSupervisorU(getUserData());
-      }
-      match /quotes/{quoteId} {
-        allow read: if isCorporate();
-        allow write: if isCorporate() && isSupervisorU(getUserData());
-      }
+    }
+
+    // Comptador correlatiu dels codis d'expedient (counters/purchaseRequests-AAAA): només puja d'un en un
+    match /counters/{counterId} {
+      allow read: if isMember();
+      allow create: if isMember() && canCreateU(getUserData())
+        && request.resource.data.keys().hasOnly(['value', 'updatedAt'])
+        && request.resource.data.value is int && request.resource.data.value >= 1;
+      allow update: if isMember() && canCreateU(getUserData())
+        && request.resource.data.keys().hasOnly(['value', 'updatedAt'])
+        && request.resource.data.value == resource.data.value + 1;
     }
 
     // Documents i pressupostos a nivell global
+    // Adjunts: només les persones implicades en l'expedient (poden contenir dades personals)
     match /attachments/{attachmentId} {
-      allow read: if isCorporate();
-      allow create: if isCorporate() && request.resource.data.uploadedByUserId == request.auth.uid;
-      allow update, delete: if isAdmin() || (isCorporate() && request.auth.uid == resource.data.uploadedByUserId);
+      allow read: if isMember() && canSeeRequestU(getUserData(), requestOf(resource.data.purchaseRequestId));
+      allow create: if isMember()
+        && request.resource.data.uploadedByUserId == request.auth.uid
+        && canAttachTo(getUserData(), requestOf(request.resource.data.purchaseRequestId));
+      allow update, delete: if isAdmin() || (isMember() && request.auth.uid == resource.data.uploadedByUserId);
+    }
+    function canAttachTo(u, req) {
+      return canSeeRequestU(u, req) && !(req.status in ['tancada', 'rebutjada']);
     }
     match /quotes/{quoteId} {
-      allow read: if isCorporate();
-      allow create: if isCorporate()
+      allow read: if isMember();
+      allow create: if isMember()
         && request.resource.data.isSelected == false
         && canManageQuotesOn(getUserData(), requestOf(request.resource.data.requestId));
       // Fora de la supervisió global, només es pot marcar/desmarcar l'adjudicació
-      allow update: if isCorporate()
+      allow update: if isMember()
         && request.resource.data.requestId == resource.data.requestId
         && canQuoteUpdate(getUserData());
-      allow delete: if isCorporate()
+      allow delete: if isMember()
         && canManageQuotesOn(getUserData(), requestOf(resource.data.requestId));
     }
     function canQuoteUpdate(u) {
@@ -295,54 +377,53 @@ service cloud.firestore {
     // Comentaris dels expedients: qualsevol usuari corporatiu, sempre a nom propi.
     // No es poden editar; l'autor (o el Superadmin) els pot esborrar.
     match /requestComments/{commentId} {
-      allow read: if isCorporate();
-      allow create: if isCorporate()
+      allow read: if isMember();
+      allow create: if isMember()
         && request.resource.data.keys().hasOnly(['requestId', 'userId', 'userName', 'userRole', 'text', 'createdAt'])
         && request.resource.data.userId == request.auth.uid
+        && request.resource.data.get('userName', '') == getUserData().get('name', request.resource.data.get('userName', ''))
         && request.resource.data.text is string
         && request.resource.data.text.size() > 0
         && request.resource.data.text.size() <= 2000
         && request.resource.data.requestId is string
         && exists(/databases/$(database)/documents/purchaseRequests/$(request.resource.data.requestId));
-      allow delete: if isCorporate() && resource.data.userId == request.auth.uid;
+      allow delete: if isMember() && resource.data.userId == request.auth.uid;
     }
 
     // Suppliers
     match /suppliers/{supplierId} {
-      allow read: if isCorporate();
-      allow write: if isAdmin();
-    }
-
-    // Workers
-    match /workers/{workerId} {
-      allow read: if isCorporate();
+      allow read: if isMember();
       allow write: if isAdmin();
     }
 
     // Centers, Projects, Analytic Codes, Areas, Hierarchy Levels
-    match /centers/{id} { allow read: if isCorporate(); allow write: if isAdmin(); }
-    match /projects/{id} { allow read: if isCorporate(); allow write: if isAdmin(); }
-    match /analyticCodes/{id} { allow read: if isCorporate(); allow write: if isAdmin(); }
-    match /areas/{id} { allow read: if isCorporate(); allow write: if isAdmin(); }
-    match /hierarchyLevels/{id} { allow read: if isCorporate(); allow write: if isAdmin(); }
+    match /centers/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /projects/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /analyticCodes/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /areas/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /hierarchyLevels/{id} { allow read: if isMember(); allow write: if isAdmin(); }
 
     // Notification Settings
     match /notificationSettings/{id} {
-      allow read: if isCorporate();
+      allow read: if isMember();
       allow write: if isAdmin();
     }
 
     // Notifications
     match /notifications/{notifId} {
-      allow read: if isCorporate() && request.auth.uid == resource.data.userId;
-      allow create: if isCorporate();
-      allow update: if isCorporate() && request.auth.uid == resource.data.userId;
+      allow read: if isMember() && request.auth.uid == resource.data.userId;
+      allow create: if isMember()
+        && request.resource.data.keys().hasOnly(['userId', 'title', 'message', 'type', 'requestId', 'read', 'createdAt'])
+        && request.resource.data.read == false
+        && request.resource.data.title is string && request.resource.data.title.size() <= 200
+        && request.resource.data.message is string && request.resource.data.message.size() <= 1000;
+      allow update: if isMember() && request.auth.uid == resource.data.userId && onlyChanges(['read']);
     }
 
     // Registre de correus enviats: el crea qui provoca l'enviament; només el consulta superadmin
     match /emailLogs/{logId} {
       allow read: if isSuperAdmin();
-      allow create: if isCorporate()
+      allow create: if isMember()
         && request.resource.data.triggeredByUserId == request.auth.uid
         && request.resource.data.status in ['enviat', 'error', 'simulat']
         && request.resource.data.keys().hasOnly(['to', 'subject', 'type', 'eventKey', 'requestId', 'requestCode',
@@ -353,15 +434,17 @@ service cloud.firestore {
     // Activity Logs & Audit Logs
     match /activityLogs/{logId} {
       // Els administradors ho veuen tot; la resta, l'historial d'un expedient concret
-      allow read: if isAdmin() || (isCorporate() && resource.data.requestId is string);
-      allow create: if isCorporate() && request.resource.data.userId == request.auth.uid;
+      allow read: if isAdmin() || (isMember() && resource.data.requestId is string);
+      allow create: if isMember()
+        && request.resource.data.userId == request.auth.uid
+        && string(request.resource.data.get('userEmail', '')).lower() == userEmail()
+        && request.resource.data.get('userName', '') == getUserData().get('name', request.resource.data.get('userName', ''));
       allow update, delete: if isSuperAdmin();
     }
 
     match /auditLogs/{logId} {
       allow read: if isAdmin();
-      allow create: if isCorporate();
-      allow update, delete: if false;
+      allow create, update, delete: if false;
     }
   }
 }

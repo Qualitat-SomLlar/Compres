@@ -101,14 +101,55 @@ test('canUserApprove: emetre comanda (aprovada) només Finances i supervisió', 
   assert.equal(workflowService.canUserApprove(makeUser('tecnic', 'tics', 'tecnic1'), req), false);
 });
 
-test('getEligibleApprovers (aprovada): Comptabilitat no hi figura', () => {
+test('getEligibleApprovers (aprovada): emet Compres; ni Comptabilitat ni Finances si hi ha Compres', () => {
   const users = [
     makeUser('finances', 'admin_finances', 'f1'),
     makeUser('admin_compres', 'admin_finances', 'a1'),
     makeUser('comptabilitat', 'admin_finances', 'k1'),
   ];
   const res = workflowService.getEligibleApprovers(makeRequest('aprovada'), users);
-  assert.deepEqual(res?.users.map(u => u.id).sort(), ['a1', 'f1']);
+  assert.deepEqual(res?.users.map(u => u.id).sort(), ['a1']);
+});
+
+test('getEligibleApprovers (aprovada): sense Compres actiu, Finances', () => {
+  const users = [
+    makeUser('finances', 'admin_finances', 'f1'),
+    makeUser('admin_compres', 'admin_finances', 'a1', { active: false }),
+  ];
+  const res = workflowService.getEligibleApprovers(makeRequest('aprovada'), users);
+  assert.deepEqual(res?.users.map(u => u.id), ['f1']);
+});
+
+test('cobertura: àrea sense coordinació → valida la direcció; sense direcció → Gerència', () => {
+  const dir = makeUser('direccio_area', 'tics', 'd1');
+  const ger = makeUser('gerencia', 'direccio_general', 'g1');
+  const coord = workflowService.getEligibleApprovers(makeRequest('pendent_coordinacio'), [dir, ger]);
+  assert.deepEqual(coord?.users.map(u => u.id), ['d1']);
+  assert.equal(coord?.hasCover, true);
+  const direccio = workflowService.getEligibleApprovers(makeRequest('pendent_direccio'), [ger]);
+  assert.deepEqual(direccio?.users.map(u => u.id), ['g1']);
+  // Amb coordinació activa, la tasca és seva (no de la direcció)
+  const withCoord = [makeUser('coordinacio', 'tics', 'c1'), dir];
+  assert.equal(workflowService.isTaskOwner(dir, makeRequest('pendent_coordinacio'), [], withCoord), false);
+  assert.equal(workflowService.isTaskOwner(dir, makeRequest('pendent_coordinacio'), [], [dir]), true);
+  // La direcció pot actuar igualment sobre el pas de coordinació de la seva àrea
+  assert.equal(workflowService.canUserApprove(dir, makeRequest('pendent_coordinacio')), true);
+});
+
+test('getInitialStatus: el càrrec de la persona sol·licitant no salta Finances', () => {
+  const coord = makeUser('coordinacio', 'tics', 'c1');
+  const ger = makeUser('gerencia', 'tics', 'g1');
+  const dir = makeUser('direccio_area', 'tics', 'd1');
+  assert.equal(workflowService.getInitialStatus(coord, 'tics', [], [ger]), 'pendent_finances');
+  assert.equal(workflowService.getInitialStatus(coord, 'tics', [], [dir]), 'pendent_finances');
+  assert.equal(workflowService.getInitialStatus(ger, 'tics', [], [coord]), 'aprovada');
+});
+
+test('retorn d\'una comanda ja emesa: també s\'avisa Compres', () => {
+  const users = [makeUser('admin_compres', 'admin_finances', 'a1')];
+  const req = { ...makeRequest('retornada'), orderIssuedAt: '2026-12-01T10:00:00Z' } as PurchaseRequest;
+  const emails = workflowService.getEventRecipients('retornada_esmena', req, users).map(r => r.userId);
+  assert.ok(emails.includes('a1'));
 });
 
 test('canUserApprove: estats finals no es poden aprovar', () => {

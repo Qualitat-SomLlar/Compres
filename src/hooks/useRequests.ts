@@ -1,93 +1,105 @@
-import { useState, useEffect, useMemo } from 'react';
-import { collection, onSnapshot, addDoc, doc, updateDoc, query, orderBy, Timestamp, where, getDocs, writeBatch } from 'firebase/firestore';
+import { useMemo } from 'react';
+import { collection, onSnapshot, addDoc, doc, updateDoc, query, orderBy, where, getDocs, getDoc, writeBatch, runTransaction, FieldValue } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { useSharedCollection } from '../lib/sharedSnapshot';
 import { PurchaseRequest, RequestStatus } from '../types';
+import { THREE_QUOTES_THRESHOLD } from '../constants';
+
+const normalizeStatus = (rawStatus: any): RequestStatus => {
+  const s = String(rawStatus || '').toLowerCase().trim();
+  if (s === 'autorizado' || s === 'aprobada') return 'aprovada';
+  if (s === 'pendiente' || s === 'pendent') return 'pendent_coordinacio';
+  if (s === 'rechazado' || s === 'rebutjada') return 'rebutjada';
+  if (s === 'borrador') return 'esborrany';
+  return (rawStatus as RequestStatus) || 'pendent_coordinacio';
+};
+
+const toRequest = (id: string, raw: any): PurchaseRequest => {
+  const estimated = Number(raw.estimatedAmount ?? raw.importeEstimado ?? 0);
+  const final = raw.finalAmount !== undefined && raw.finalAmount !== null ? Number(raw.finalAmount) : undefined;
+  return {
+    ...raw,
+    id: String(id),
+    code: raw.code || `PR-${id.slice(0, 6).toUpperCase()}`,
+    itemDescription: raw.itemDescription || raw.detalles || raw.description || 'Sol·licitud de compra',
+    estimatedAmount: isNaN(estimated) ? 0 : estimated,
+    finalAmount: final !== undefined && !isNaN(final) ? final : undefined,
+    status: normalizeStatus(raw.status),
+    areaId: raw.areaId || 'social',
+    analyticCode: raw.analyticCode || raw.codigoAnalitico || '',
+    createdAt: raw.createdAt || new Date().toISOString(),
+    updatedAt: raw.updatedAt || new Date().toISOString(),
+    createdByUserId: raw.createdByUserId || String(raw.requesterId || ''),
+    createdByUserName: raw.createdByUserName || 'Usuari Som Llar',
+    createdByUserEmail: raw.createdByUserEmail || '',
+    requestingTechnicianId: raw.requestingTechnicianId || String(raw.requesterId || ''),
+    requestingTechnicianName: raw.requestingTechnicianName || raw.requesterName || 'Sol·licitant',
+    requestingTechnicianEmail: raw.requestingTechnicianEmail || '',
+    requiresThreeQuotes: !!(raw.requiresThreeQuotes || (estimated >= THREE_QUOTES_THRESHOLD)),
+    urgency: raw.urgency || 'normal',
+    attachmentsCount: Number(raw.attachmentsCount || 0),
+    quotesCount: Number(raw.quotesCount || 0),
+    supplierName: raw.supplierName || raw.proveedor || '',
+    productUrl: raw.productUrl || '',
+  } as PurchaseRequest;
+};
+
+// Una sola subscripció a les sol·licituds per a tota l'aplicació
+const startRequests = (emit: (p: { data?: PurchaseRequest[]; loading?: boolean; error?: string | null }) => void) =>
+  onSnapshot(
+    query(collection(db, 'purchaseRequests'), orderBy('createdAt', 'desc')),
+    snapshot => emit({ data: snapshot.docs.map(d => toRequest(d.id, d.data())), loading: false, error: null }),
+    err => {
+      console.error('Error carregant sol·licituds Firestore:', err);
+      emit({ loading: false, error: 'Error de connexió a la base de dades' });
+    }
+  );
+
+// Valors acceptats a updateRequest: camps de la sol·licitud o deleteField() per esborrar-los
+export type RequestUpdate = { [K in keyof PurchaseRequest]?: PurchaseRequest[K] | FieldValue };
+
+// Número més alt ja fet servir aquest any (per inicialitzar el comptador la primera vegada)
+async function highestCodeNumber(prefix: string): Promise<number> {
+  const snap = await getDocs(query(
+    collection(db, 'purchaseRequests'),
+    where('code', '>=', prefix),
+    where('code', '<', prefix + '')
+  ));
+  return snap.docs.reduce((max, d) => {
+    const n = parseInt(String(d.data().code || '').replace(prefix, ''), 10);
+    return !isNaN(n) && n > max ? n : max;
+  }, 0);
+}
 
 export function useRequests() {
-  const [requests, setRequests] = useState<PurchaseRequest[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const q = query(collection(db, 'purchaseRequests'), orderBy('createdAt', 'desc'));
-    
-    setLoading(true);
-    const normalizeStatus = (rawStatus: any): RequestStatus => {
-      const s = String(rawStatus || '').toLowerCase().trim();
-      if (s === 'autorizado' || s === 'aprobada') return 'aprovada';
-      if (s === 'pendiente' || s === 'pendent') return 'pendent_coordinacio';
-      if (s === 'rechazado' || s === 'rebutjada') return 'rebutjada';
-      if (s === 'borrador') return 'esborrany';
-      return (rawStatus as RequestStatus) || 'pendent_coordinacio';
-    };
-
-    const unsubscribe = onSnapshot(q, 
-      (snapshot) => {
-        const reqs: PurchaseRequest[] = snapshot.docs.map(doc => {
-          const raw = doc.data() as any;
-          const estimated = Number(raw.estimatedAmount ?? raw.importeEstimado ?? 0);
-          const final = raw.finalAmount !== undefined && raw.finalAmount !== null ? Number(raw.finalAmount) : undefined;
-          
-          return {
-            ...raw,
-            id: String(doc.id),
-            code: raw.code || `PR-${doc.id.slice(0, 6).toUpperCase()}`,
-            itemDescription: raw.itemDescription || raw.detalles || raw.description || 'Sol·licitud de compra',
-            estimatedAmount: isNaN(estimated) ? 0 : estimated,
-            finalAmount: final !== undefined && !isNaN(final) ? final : undefined,
-            status: normalizeStatus(raw.status),
-            areaId: raw.areaId || 'social',
-            analyticCode: raw.analyticCode || raw.codigoAnalitico || '',
-            createdAt: raw.createdAt || new Date().toISOString(),
-            updatedAt: raw.updatedAt || new Date().toISOString(),
-            createdByUserId: raw.createdByUserId || String(raw.requesterId || ''),
-            createdByUserName: raw.createdByUserName || 'Usuari Som Llar',
-            createdByUserEmail: raw.createdByUserEmail || '',
-            requestingTechnicianId: raw.requestingTechnicianId || String(raw.requesterId || ''),
-            requestingTechnicianName: raw.requestingTechnicianName || raw.requesterName || 'Sol·licitant',
-            requestingTechnicianEmail: raw.requestingTechnicianEmail || '',
-            requiresThreeQuotes: !!(raw.requiresThreeQuotes || (estimated > 5000)),
-            urgency: raw.urgency || 'normal',
-            attachmentsCount: Number(raw.attachmentsCount || 0),
-            quotesCount: Number(raw.quotesCount || 0),
-            supplierName: raw.supplierName || raw.proveedor || '',
-            productUrl: raw.productUrl || '',
-          } as PurchaseRequest;
-        });
-        setRequests(reqs);
-        setLoading(false);
-        setError(null);
-      }, 
-      (err) => {
-        console.error('Error carregant sol·licituds Firestore:', err);
-        setError('Error de connexió a la base de dades');
-        setLoading(false);
-      }
-    );
-
-    return () => unsubscribe();
-  }, []);
+  const { data: requests, loading, error } = useSharedCollection<PurchaseRequest>('purchaseRequests', startRequests);
 
   const getRequestById = (id: string) => {
     return requests.find(r => r.id === id);
   };
 
-  const addRequest = async (newRequest: Omit<PurchaseRequest, 'id' | 'createdAt' | 'updatedAt'>) => {
+  /**
+   * Codi correlatiu PR-AAAA-NNN amb un comptador transaccional (counters/purchaseRequests-AAAA),
+   * perquè dues persones que creen una sol·licitud alhora no rebin el mateix codi.
+   */
+  const nextRequestCode = async (): Promise<string> => {
     const year = new Date().getFullYear();
     const prefix = `PR-${year}-`;
-    
-    // Calculem el següent número correlatiu
-    let maxNumber = 0;
-    requests.forEach(r => {
-      if (r.code && r.code.startsWith(prefix)) {
-        const numPart = parseInt(r.code.replace(prefix, ''), 10);
-        if (!isNaN(numPart) && numPart > maxNumber) {
-          maxNumber = numPart;
-        }
-      }
+    const counterRef = doc(db, 'counters', `purchaseRequests-${year}`);
+    const existing = await getDoc(counterRef);
+    const seed = existing.exists() ? 0 : await highestCodeNumber(prefix);
+    const value = await runTransaction(db, async tx => {
+      const snap = await tx.get(counterRef);
+      const next = snap.exists() ? (Number(snap.data().value) || 0) + 1 : seed + 1;
+      if (snap.exists()) tx.update(counterRef, { value: next, updatedAt: new Date().toISOString() });
+      else tx.set(counterRef, { value: next, updatedAt: new Date().toISOString() });
+      return next;
     });
+    return `${prefix}${String(value).padStart(3, '0')}`;
+  };
 
-    const nextCode = newRequest.code || `${prefix}${String(maxNumber + 1).padStart(3, '0')}`;
+  const addRequest = async (newRequest: Omit<PurchaseRequest, 'id' | 'createdAt' | 'updatedAt'>) => {
+    const nextCode = newRequest.code || await nextRequestCode();
 
     const requestData = {
       ...newRequest,
@@ -95,14 +107,14 @@ export function useRequests() {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
-    
+
     const docRef = await addDoc(collection(db, 'purchaseRequests'), requestData);
     return { id: docRef.id, ...requestData } as PurchaseRequest;
   };
 
-  const updateRequest = async (id: string, data: Partial<PurchaseRequest>) => {
+  const updateRequest = async (id: string, data: RequestUpdate) => {
     const docRef = doc(db, 'purchaseRequests', id);
-    // Sanitize data to remove any undefined fields before sending to Firestore
+    // Els camps undefined no s'envien (Firestore no els admet); per esborrar-ne un, cal deleteField()
     const cleanData: Record<string, any> = {
       updatedAt: new Date().toISOString()
     };

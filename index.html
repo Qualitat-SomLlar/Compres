@@ -12,6 +12,25 @@
     <meta name="apple-mobile-web-app-title" content="Som Llar Compres" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Gestió de compres | Som Llar</title>
+    <script>
+      // Aplica el tema desat abans que es carregui React per evitar el parpelleig fosc -> clar
+      // (mateixa clau i classes que src/contexts/ThemeContext.tsx)
+      (function () {
+        try {
+          var saved = localStorage.getItem('theme');
+          var root = document.documentElement;
+          if (saved === 'light') {
+            root.classList.add('light-theme');
+            root.classList.remove('dark-theme');
+          } else {
+            root.classList.add('dark-theme');
+            root.classList.remove('light-theme');
+          }
+        } catch (e) {
+          /* localStorage no disponible: es manté el tema fosc per defecte */
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

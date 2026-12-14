@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Users, Search, Plus, Edit2, Trash2, CheckCircle, X, Save, Loader2, Building2 } from 'lucide-react';
 import { useUsers } from '../../hooks/useUsers';
-import { useAreas } from '../../hooks/useAreas';
+import { useAreas, slugifyAreaId } from '../../hooks/useAreas';
 import toast from 'react-hot-toast';
 import { cn } from '../../lib/utils';
 import { normalizeAreaId } from '../../constants';
@@ -37,14 +37,20 @@ export function AreasManager() {
         await updateArea(selectedArea.id, { name, code, description, active });
         toast.success("Àrea actualitzada correctament");
       } else {
-        const customId = (formData.get('id') as string)?.trim();
+        // L'ID es construeix sense accents (p. ex. "Comunicació" -> "comunicacio")
+        const customId = slugifyAreaId((formData.get('id') as string) || '');
+        if (!customId && !slugifyAreaId(name)) {
+          toast.error("El nom de l'àrea ha de contenir lletres o números.");
+          setIsSaving(false);
+          return;
+        }
         await addArea({ id: customId || undefined, name, code, description, active });
         toast.success("Àrea creada correctament");
       }
       setIsModalOpen(false);
     } catch (err) {
       console.error(err);
-      toast.error("Error al desar l'àrea");
+      toast.error("Error en desar l'àrea");
     } finally {
       setIsSaving(false);
     }
@@ -54,7 +60,7 @@ export function AreasManager() {
     const assignedUsers = users.filter(u => normalizeAreaId(u.areaId) === normalizeAreaId(area.id));
     if (assignedUsers.length > 0) {
       const confirmed = confirm(
-        `Atenció: Hi ha ${assignedUsers.length} treballador(s) adscrits a l'àrea "${area.name}". Si l'elimines, quedaran sense departament. Vols continuar i eliminar-la?`
+        `Atenció: hi ha ${assignedUsers.length} persones adscrites a l'àrea "${area.name}". Si l'elimines, les seves fitxes continuaran fent referència a aquesta àrea eliminada i caldrà reassignar-les manualment a una altra àrea des de Gestió d'Usuaris. Vols continuar i eliminar-la?`
       );
       if (!confirmed) return;
     } else {
@@ -99,7 +105,7 @@ export function AreasManager() {
 
         <div className="p-5 rounded-2xl bg-brand-primary/[0.03] border border-brand-primary/20 space-y-2">
           <p className="text-[10px] font-black text-brand-primary uppercase tracking-widest flex items-center gap-2">
-            <Users size={14} /> Total Treballadors Adscrits
+            <Users size={14} /> Total Persones Adscrites
           </p>
           <p className="text-2xl font-black text-white">{users.filter(u => u.active !== false).length} <span className="text-xs text-slate-500 font-normal">en plantilla</span></p>
         </div>
@@ -135,7 +141,7 @@ export function AreasManager() {
               <th className="pb-4">Nom de l'Àrea</th>
               <th className="pb-4">Identificador / Codi</th>
               <th className="pb-4">Descripció Operativa</th>
-              <th className="pb-4 text-center">Treballadors</th>
+              <th className="pb-4 text-center">Persones</th>
               <th className="pb-4 text-center">Estat</th>
               <th className="pb-4 text-right">Accions</th>
             </tr>
@@ -190,7 +196,7 @@ export function AreasManager() {
                       </span>
                     </td>
                     <td className="py-4 text-right">
-                      <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="flex items-center justify-end gap-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                         <button 
                           onClick={() => { setSelectedArea(area); setIsModalOpen(true); }}
                           className="p-2 hover:bg-white/5 rounded-lg text-slate-400 hover:text-brand-primary transition-colors"
@@ -257,7 +263,7 @@ export function AreasManager() {
                     className="input-field text-xs font-mono disabled:opacity-60" 
                     placeholder="Ex: rrhh (auto si és buit)" 
                   />
-                  <p className="text-[9px] text-slate-500 italic">Identificador en minúscules intern</p>
+                  <p className="text-[9px] text-slate-500 italic">Identificador intern en minúscules i sense accents</p>
                 </div>
 
                 <div className="space-y-2">

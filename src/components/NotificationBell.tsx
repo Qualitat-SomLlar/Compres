@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Bell, Check, Info, AlertTriangle, CheckCircle, ExternalLink } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useNotifications } from '../hooks/useNotifications';
@@ -9,6 +9,16 @@ export default function NotificationBell({ user }: { user: User }) {
   const [isOpen, setIsOpen] = useState(false);
   const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications(user.id);
   const navigate = useNavigate();
+
+  // Tancar el desplegable amb la tecla Escape
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [isOpen]);
 
   const handleNotificationClick = (notif: any) => {
     markAsRead(notif.id);
@@ -21,7 +31,11 @@ export default function NotificationBell({ user }: { user: User }) {
   return (
     <div className="relative">
       <button 
+        type="button"
         onClick={() => setIsOpen(!isOpen)}
+        aria-label={unreadCount > 0 ? `Notificacions (${unreadCount} sense llegir)` : 'Notificacions'}
+        aria-haspopup="true"
+        aria-expanded={isOpen}
         className={cn(
           "relative p-2 text-slate-400 hover:text-brand-primary transition-all rounded-xl hover:bg-white/5",
           isOpen && "text-brand-primary bg-white/5"
@@ -38,11 +52,12 @@ export default function NotificationBell({ user }: { user: User }) {
       {isOpen && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setIsOpen(false)}></div>
-          <div className="absolute right-0 mt-4 w-96 bg-[#151c2c] border border-white/10 rounded-2xl shadow-2xl z-50 overflow-hidden animate-in slide-in-from-top-2 duration-200">
+          <div className="absolute right-0 mt-4 w-[min(24rem,calc(100vw-2rem))] bg-[#151c2c] border border-white/10 rounded-2xl shadow-2xl z-50 overflow-hidden animate-in slide-in-from-top-2 duration-200">
             <div className="p-4 border-b border-white/5 bg-white/[0.02] flex items-center justify-between">
               <h3 className="text-xs font-black text-white uppercase tracking-widest">Notificacions</h3>
               {unreadCount > 0 && (
                 <button 
+                  type="button"
                   onClick={markAllAsRead}
                   className="text-[10px] font-bold text-brand-primary hover:underline flex items-center gap-1"
                 >
@@ -60,11 +75,12 @@ export default function NotificationBell({ user }: { user: User }) {
               ) : (
                 <div className="divide-y divide-white/5">
                   {notifications.map((notif) => (
-                    <div 
+                    <button 
+                      type="button"
                       key={notif.id}
                       onClick={() => handleNotificationClick(notif)}
                       className={cn(
-                        "p-4 hover:bg-white/[0.03] transition-colors cursor-pointer group relative",
+                        "block w-full text-left p-4 hover:bg-white/[0.03] focus-visible:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-primary transition-colors cursor-pointer group relative",
                         !notif.read && "bg-brand-primary/[0.02]"
                       )}
                     >
@@ -88,14 +104,14 @@ export default function NotificationBell({ user }: { user: User }) {
                               {new Date(notif.createdAt).toLocaleDateString()}
                             </span>
                             {notif.requestId && (
-                              <span className="text-[10px] font-black text-brand-primary flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                              <span className="text-[10px] font-black text-brand-primary flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 md:group-focus-visible:opacity-100 transition-opacity">
                                 VEURE EXPEDIENT <ExternalLink size={10} />
                               </span>
                             )}
                           </div>
                         </div>
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}
@@ -103,7 +119,7 @@ export default function NotificationBell({ user }: { user: User }) {
             
             {notifications.length > 0 && (
               <div className="p-3 bg-white/[0.01] border-t border-white/5 text-center">
-                 <p className="text-[9px] font-black text-slate-600 uppercase tracking-widest">S'eliminen automàticament passats 30 dies</p>
+                 <p className="text-[9px] font-black text-slate-600 uppercase tracking-widest">Les més recents es mostren primer</p>
               </div>
             )}
           </div>

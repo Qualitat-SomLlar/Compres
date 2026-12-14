@@ -4,13 +4,14 @@ import { cn } from '../lib/utils';
 import { ATTACHMENT_CATEGORIES } from '../constants';
 import { AttachmentCategory } from '../types';
 import CustomSelect from './CustomSelect';
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_LABEL } from '../services/fileService';
 
 interface FileUploaderProps {
   onUpload: (files: File[], category: AttachmentCategory) => void;
   maxSizeMB?: number;
 }
 
-export default function FileUploader({ onUpload, maxSizeMB = 0.75 }: FileUploaderProps) {
+export default function FileUploader({ onUpload, maxSizeMB = MAX_ATTACHMENT_BYTES / (1024 * 1024) }: FileUploaderProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<AttachmentCategory>('pressupost');
   const [uploading, setUploading] = useState(false);
@@ -42,57 +43,74 @@ export default function FileUploader({ onUpload, maxSizeMB = 0.75 }: FileUploade
     }
   };
 
+  // Mida màxima efectiva: la menor entre la indicada al component i el límit del servei
+  const maxBytes = Math.min(maxSizeMB * 1024 * 1024, MAX_ATTACHMENT_BYTES);
+
+  const canvasToBlob = (canvas: HTMLCanvasElement, type: string, quality?: number) =>
+    new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
+
   // Funció per comprimir imatges en client via Canvas
   const compressImageIfNeeded = async (file: File): Promise<File> => {
-    if (!file.type.startsWith('image/')) return file;
+    // Només recomprimim formats estàtics habituals (els GIF animats perdrien l'animació)
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file;
     // Si la imatge ja és inferior a 400KB, no cal recomprimir
     if (file.size <= 400 * 1024) return file;
 
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.src = URL.createObjectURL(file);
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDimension = 1600;
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = reject;
+        image.src = objectUrl;
+      });
 
-        if (width > maxDimension || height > maxDimension) {
-          if (width > height) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          } else {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
-          }
-        }
+      let width = img.width;
+      let height = img.height;
+      const maxDimension = 1600;
 
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          canvas.toBlob(
-            (blob) => {
-              if (blob) {
-                const compressedFile = new globalThis.File([blob], file.name.replace(/\.[^/.]+$/, ".jpg"), {
-                  type: 'image/jpeg',
-                  lastModified: Date.now()
-                });
-                resolve(compressedFile);
-              } else {
-                resolve(file);
-              }
-            },
-            'image/jpeg',
-            0.75
-          );
+      if (width > maxDimension || height > maxDimension) {
+        if (width > height) {
+          height = Math.round((height * maxDimension) / width);
+          width = maxDimension;
         } else {
-          resolve(file);
+          width = Math.round((width * maxDimension) / height);
+          height = maxDimension;
         }
-      };
-      img.onerror = () => resolve(file);
-    });
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return file;
+
+      const baseName = file.name.replace(/\.[^/.]+$/, '');
+
+      // PNG (pot tenir transparència): primer provem de mantenir-lo en PNG redimensionat
+      if (file.type === 'image/png') {
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const pngBlob = await canvasToBlob(canvas, 'image/png');
+        if (pngBlob && pngBlob.size <= maxBytes && pngBlob.size < file.size) {
+          return new globalThis.File([pngBlob], `${baseName}.png`, { type: 'image/png', lastModified: Date.now() });
+        }
+      }
+
+      // Conversió a JPEG: el JPEG no admet transparència, així que pintem un fons blanc
+      // perquè les zones transparents no quedin negres
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      const jpegBlob = await canvasToBlob(canvas, 'image/jpeg', 0.75);
+      if (!jpegBlob) return file;
+      return new globalThis.File([jpegBlob], `${baseName}.jpg`, { type: 'image/jpeg', lastModified: Date.now() });
+    } catch {
+      return file;
+    } finally {
+      // Alliberem la URL temporal de la imatge
+      URL.revokeObjectURL(objectUrl);
+    }
   };
 
   const validateAndUpload = async (files: File[]) => {
@@ -103,9 +121,8 @@ export default function FileUploader({ onUpload, maxSizeMB = 0.75 }: FileUploade
       const processedFiles: File[] = [];
       for (const file of files) {
         const optimized = await compressImageIfNeeded(file);
-        const sizeMB = optimized.size / (1024 * 1024);
-        if (sizeMB > maxSizeMB) {
-          setError(`El fitxer "${file.name}" supera el límit (${Math.round(optimized.size / 1024)} KB). El màxim permès és de 750 KB per document.`);
+        if (optimized.size > maxBytes) {
+          setError(`El fitxer "${file.name}" supera el límit (${Math.round(optimized.size / 1024)} KB). El màxim permès és de ${MAX_ATTACHMENT_LABEL} per document.`);
           setUploading(false);
           return;
         }
@@ -167,7 +184,7 @@ export default function FileUploader({ onUpload, maxSizeMB = 0.75 }: FileUploade
             {uploading ? 'Pujant documents...' : 'Arrossega fitxers o fes clic per buscar'}
           </p>
           <p className="text-[10px] text-slate-500 font-medium uppercase tracking-widest">
-            Màxim 750 KB per fitxer (PDF, JPG, PNG, documents de factura o pressupost)
+            Màxim {MAX_ATTACHMENT_LABEL} per fitxer (PDF, JPG, PNG, documents de factura o pressupost)
           </p>
         </div>
 

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
 import { 
   ArrowLeft, 
   Save, 
@@ -38,9 +38,20 @@ import { emailService } from '../services/emailService';
 import { activityService } from '../services/activityService';
 import { workflowService } from '../services/workflowService';
 
+// Data d'avui en hora local (toISOString() donaria el dia anterior a primera hora)
+const todayLocal = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const RECEIVER_EMAIL = /^[^@\s]+@somllar\.cat$/;
+
 export default function NewRequest({ user }: { user: User }) {
   const navigate = useNavigate();
-  const { addRequest } = useRequests();
+  // Amb :id, el formulari edita un esborrany o una sol·licitud retornada
+  const { id: editId } = useParams<{ id: string }>();
+  const { addRequest, getRequestById, loading: loadingRequests } = useRequests();
+  const editingRequest = editId ? getRequestById(editId) : undefined;
+  const isEditing = !!editId;
   const { getAreaName } = useAreas();
   const { addNotification } = useNotifications();
   const { dispatchEmail } = useEmailDispatcher();
@@ -83,6 +94,35 @@ export default function NewRequest({ user }: { user: User }) {
     deadline: '',
     areaId: user.areaId || ''
   });
+
+  // Mode edició: es carreguen les dades de l'expedient una sola vegada
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (!editingRequest || prefilled.current) return;
+    prefilled.current = true;
+    const r = editingRequest;
+    setFormData(prev => ({
+      ...prev,
+      requestingTechnicianId: r.requestingTechnicianId || '',
+      requestingTechnicianName: r.requestingTechnicianName || '',
+      requestingTechnicianEmail: r.requestingTechnicianEmail || '',
+      projectId: r.projectId || '',
+      analyticCode: r.analyticCode || '',
+      category: r.category || '',
+      subcategory: r.subcategory || '',
+      destinationCenterId: r.destinationCenterId || '',
+      destinationCenterName: r.destinationCenterName || '',
+      deliveryCenterId: r.deliveryCenterId || '',
+      deliveryCenterName: r.deliveryCenterName || '',
+      receiverEmail: r.receiverEmail || '',
+      itemDescription: r.itemDescription || '',
+      justification: r.justification || '',
+      urgency: (['baixa', 'mitjana', 'alta', 'critica'].includes(r.urgency) ? r.urgency : 'mitjana') as 'baixa' | 'mitjana' | 'alta' | 'critica',
+      deadline: r.deadline || '',
+      areaId: r.areaId || prev.areaId,
+    }));
+    if (r.items && r.items.length > 0) setItems(r.items.filter(it => it.status !== 'rebutjada'));
+  }, [editingRequest]);
 
   // Persona sol·licitant triada (pot tenir un càrrec més alt que qui registra la sol·licitud)
   const solicitant = users.find(u => u.id === formData.requestingTechnicianId);
@@ -140,6 +180,37 @@ export default function NewRequest({ user }: { user: User }) {
     setAttachments(prev => prev.filter(a => a.id !== id));
   };
 
+  // Desa els enllaços documentals d'una sol·licitud i actualitza el comptador; retorna quants han fallat
+  const saveAttachments = async (requestId: string): Promise<number> => {
+    let saved = 0;
+    let failed = 0;
+    for (const att of attachments) {
+      try {
+        await addDoc(collection(db, 'attachments'), {
+          purchaseRequestId: requestId,
+          fileName: att.fileName,
+          storagePath: att.storagePath,
+          downloadURL: att.downloadURL,
+          mimeType: 'text/uri-list',
+          size: 0,
+          category: att.category,
+          uploadedByUserId: user.id,
+          uploadedByUserName: user.name,
+          createdAt: new Date().toISOString(),
+          status: 'completed'
+        });
+        saved++;
+      } catch (err) {
+        console.error("No s'ha pogut adjuntar el document:", err);
+        failed++;
+      }
+    }
+    if (saved > 0 && !isEditing) {
+      await updateRequest(requestId, { attachmentsCount: saved }).catch(err => console.warn(err));
+    }
+    return failed;
+  };
+
   const saveRequest = async (mode: 'submit' | 'esborrany') => {
     const isSubmit = mode === 'submit';
     // Només es desen les línies amb descripció
@@ -170,26 +241,75 @@ export default function NewRequest({ user }: { user: User }) {
         toast.error('Indica el preu unitari estimat de cada article');
         return;
       }
-    } else {
+    } else if (!isEditing || editingRequest?.status === 'esborrany') {
       // Per a esborranys només demanem una descripció mínima o el sol·licitant
       if (!formData.itemDescription.trim() && filledItems.length === 0 && !formData.requestingTechnicianName) {
         toast.error('Indica almenys un article, una breu descripció o el sol·licitant per guardar com a esborrany');
         return;
       }
     }
+    // Qui ho rebrà ha de poder entrar a l'aplicació per confirmar la recepció
+    const receiverEmail = (formData.receiverEmail || '').trim().toLowerCase();
+    if (receiverEmail && !RECEIVER_EMAIL.test(receiverEmail)) {
+      toast.error('El correu de qui ho rebrà ha de ser un compte @somllar.cat');
+      return;
+    }
     const totalAmount = itemsEstimatedTotal(filledItems);
     const suppliersOfItems = getItemSuppliers(filledItems);
+    const requestAreaIdFor = () => {
+      const selectedCenter = centers.find(c => c.id === formData.destinationCenterId);
+      const selectedAnalytic = analyticCodes.find(ac => ac.code === formData.analyticCode);
+      return normalizeAreaId(formData.areaId || selectedCenter?.area || selectedAnalytic?.area || user.areaId || 'social');
+    };
+
+    // Edició d'un esborrany o d'una sol·licitud retornada: es desen els canvis i es torna a l'expedient,
+    // des d'on s'envia (o es reenvia) amb el botó habitual
+    if (isEditing && editingRequest) {
+      setIsSubmitting(true);
+      const loadingToast = toast.loading('Desant els canvis...');
+      try {
+        await updateRequest(editingRequest.id, {
+          ...formData,
+          receiverEmail,
+          items: cleanItemsForSave([...filledItems, ...(editingRequest.items || []).filter(it => it.status === 'rebutjada')]),
+          estimatedAmount: totalAmount,
+          requiresThreeQuotes: totalAmount >= THREE_QUOTES_THRESHOLD,
+          supplierId: suppliersOfItems.length === 1 ? suppliersOfItems[0].id : '',
+          supplierName: suppliersOfItems.map(sp => sp.name).join(', '),
+          productUrl: filledItems.length === 1 ? filledItems[0].productUrl || '' : '',
+          itemDescription: formData.itemDescription?.trim() || summarizeItems(filledItems) || 'Sense descripció',
+          justification: formData.justification?.trim() || '',
+          deadline: formData.deadline || todayLocal(),
+          areaId: requestAreaIdFor(),
+          attachmentsCount: (editingRequest.attachmentsCount || 0) + attachments.length,
+        });
+        const failed = await saveAttachments(editingRequest.id);
+        activityService.logRequestAction(user, 'request_updated', 'Sol·licitud Editada', editingRequest,
+          `S'han editat les dades de la sol·licitud (${filledItems.length} articles, ${totalAmount}€).`);
+        toast.success(failed > 0
+          ? `Canvis desats, però ${failed} document(s) no s'han pogut adjuntar`
+          : 'Canvis desats. Ara la pots enviar des de l\'expedient.', { id: loadingToast });
+        navigate(`/compres/${editingRequest.id}`);
+      } catch (error) {
+        console.error(error);
+        toast.error('Error en desar els canvis', { id: loadingToast });
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     setIsSubmitting(true);
     const loadingToast = toast.loading(isSubmit ? 'Tramitant expedient...' : 'Desant esborrany...');
 
     try {
       // Determinar l'àrea d'imputació (prioritat: treballador triat -> centre -> codi analític -> usuari)
-      const selectedCenter = centers.find(c => c.id === formData.destinationCenterId);
-      const selectedAnalytic = analyticCodes.find(ac => ac.code === formData.analyticCode);
-      const requestAreaId = normalizeAreaId(formData.areaId || selectedCenter?.area || selectedAnalytic?.area || user.areaId || 'social');
-      // Cada càrrec se salta el seu nivell de validació i els inferiors (compta el més alt entre qui registra i qui sol·licita)
-      const targetStatus: RequestStatus = isSubmit ? workflowService.getInitialStatus(user, requestAreaId, [solicitant]) : 'esborrany';
+      const requestAreaId = requestAreaIdFor();
+      // Cada càrrec se salta el seu nivell de validació i els inferiors. El càrrec de la persona
+      // sol·licitant (si no és qui registra) estalvia validacions d'àrea, però no l'aprovació de Finances
+      const targetStatus: RequestStatus = isSubmit
+        ? workflowService.getInitialStatus(user, requestAreaId, [], solicitant && solicitant.id !== user.id ? [solicitant] : [])
+        : 'esborrany';
 
       // 1. Crear el document a Firestore
       const newRequest = await addRequest({
@@ -203,33 +323,22 @@ export default function NewRequest({ user }: { user: User }) {
         productUrl: filledItems.length === 1 ? filledItems[0].productUrl || '' : '',
         itemDescription: formData.itemDescription?.trim() || summarizeItems(filledItems) || 'Sense descripció',
         justification: formData.justification?.trim() || '',
-        deadline: formData.deadline || new Date().toISOString().split('T')[0],
+        receiverEmail,
+        deadline: formData.deadline || todayLocal(),
         createdByUserId: user.id,
         createdByUserName: user.name,
         createdByUserEmail: user.email,
         areaId: requestAreaId,
-        attachmentsCount: attachments.length,
+        attachmentsCount: 0,
         status: targetStatus,
         ...(isSubmit ? { initialStatus: targetStatus, submittedAt: new Date().toISOString() } : {})
       });
 
-      // 2. Desar els enllaços documentals a la col·lecció 'attachments'
-      if (attachments.length > 0) {
-        for (const att of attachments) {
-          await addDoc(collection(db, 'attachments'), {
-            purchaseRequestId: newRequest.id,
-            fileName: att.fileName,
-            storagePath: att.storagePath,
-            downloadURL: att.downloadURL,
-            mimeType: 'text/uri-list',
-            size: 0,
-            category: att.category,
-            uploadedByUserId: user.id,
-            uploadedByUserName: user.name,
-            createdAt: new Date().toISOString(),
-            status: 'completed'
-          });
-        }
+      // 2. Desar els enllaços documentals. La sol·licitud ja existeix: si un document falla, s'avisa
+      // però no es mostra com un error de tramitació (un reintent crearia una sol·licitud duplicada)
+      const failedAttachments = await saveAttachments(newRequest.id);
+      if (failedAttachments > 0) {
+        toast.error(`La sol·licitud s'ha desat, però ${failedAttachments} document(s) no s'han pogut adjuntar. Afegeix-los des de l'expedient.`);
       }
 
       // 3. Notificacions (només si s'envia a aprovació)
@@ -273,7 +382,7 @@ export default function NewRequest({ user }: { user: User }) {
       navigate('/compres');
     } catch (error) {
       console.error(error);
-      toast.error('Error al tramitar la sol·licitud', { id: loadingToast });
+      toast.error('Error en tramitar la sol·licitud', { id: loadingToast });
     } finally {
       setIsSubmitting(false);
     }
@@ -284,7 +393,29 @@ export default function NewRequest({ user }: { user: User }) {
     saveRequest('submit');
   };
 
-  if (!workflowService.canCreateRequest(user)) {
+  if (isEditing) {
+    if (!editingRequest) {
+      return (
+        <div className="max-w-xl mx-auto mt-10 card p-10 text-center text-sm text-slate-400">
+          {loadingRequests ? 'Carregant la sol·licitud...' : "No s'ha trobat la sol·licitud."}
+        </div>
+      );
+    }
+    const canEdit = ['esborrany', 'retornada'].includes(editingRequest.status)
+      && (editingRequest.createdByUserId === user.id || editingRequest.requestingTechnicianId === user.id
+        || workflowService.isWorkflowSupervisor(user));
+    if (!canEdit) {
+      return (
+        <div className="max-w-xl mx-auto mt-10 card p-10 text-center space-y-4">
+          <AlertTriangle size={28} className="mx-auto text-amber-400" />
+          <p className="text-sm text-slate-400">Només es poden editar els esborranys i les sol·licituds retornades, i només ho pot fer la persona sol·licitant.</p>
+          <button onClick={() => navigate(`/compres/${editingRequest.id}`)} className="btn-secondary text-xs uppercase px-4 py-2">Tornar a l'expedient</button>
+        </div>
+      );
+    }
+  }
+
+  if (!isEditing && !workflowService.canCreateRequest(user)) {
     return (
       <div className="max-w-xl mx-auto mt-10 card p-10 text-center space-y-4">
         <AlertTriangle size={28} className="mx-auto text-amber-400" />
@@ -312,9 +443,13 @@ export default function NewRequest({ user }: { user: User }) {
           <div className="p-2.5 bg-brand-primary/10 rounded-xl text-brand-primary">
             <Plus size={20} />
           </div>
-          <h2 className="text-3xl font-black text-white tracking-tighter">Nova Sol·licitud</h2>
+          <h2 className="text-3xl font-black text-white tracking-tighter">{isEditing ? `Editar ${editingRequest?.code || 'sol·licitud'}` : 'Nova Sol·licitud'}</h2>
         </div>
-        <p className="text-sm text-slate-500 font-medium max-w-xl">Inicia un nou expedient per al subministrament de béns o contractació de serveis.</p>
+        <p className="text-sm text-slate-500 font-medium max-w-xl">
+          {isEditing
+            ? "Corregeix les dades de l'expedient. Quan desis els canvis, l'hauràs d'enviar des de la pàgina de l'expedient."
+            : 'Inicia un nou expedient per al subministrament de béns o contractació de serveis.'}
+        </p>
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-10">
@@ -677,23 +812,25 @@ export default function NewRequest({ user }: { user: User }) {
       </div>
 
       <div className="flex items-center justify-end gap-3 pt-6">
+        {!isEditing && (
+          <button 
+            type="button" 
+            disabled={isSubmitting}
+            onClick={() => saveRequest('esborrany')} 
+            className="btn-secondary flex items-center gap-2 text-xs py-3 px-8 font-black uppercase tracking-widest disabled:opacity-50"
+          >
+            <Save size={18} />
+            <span>Desar esborrany</span>
+          </button>
+        )}
         <button 
           type="button" 
           disabled={isSubmitting}
-          onClick={() => saveRequest('esborrany')} 
-          className="btn-secondary flex items-center gap-2 text-xs py-3 px-8 font-black uppercase tracking-widest disabled:opacity-50"
-        >
-          <Save size={18} />
-          <span>Desar esborrany</span>
-        </button>
-        <button 
-          type="button" 
-          disabled={isSubmitting}
-          onClick={() => saveRequest('submit')} 
+          onClick={() => saveRequest(isEditing && editingRequest?.status === 'esborrany' ? 'esborrany' : 'submit')} 
           className="btn-primary flex items-center gap-2 text-xs py-3 px-8 font-black uppercase tracking-widest shadow-xl shadow-brand-primary/20 disabled:opacity-50"
         >
-          <Send size={18} />
-          <span>Enviar per aprovar</span>
+          {isEditing ? <Save size={18} /> : <Send size={18} />}
+          <span>{isEditing ? 'Desar els canvis' : 'Enviar per aprovar'}</span>
         </button>
       </div>
     </div>

@@ -66,10 +66,22 @@ export const workflowService = {
    * Si la sol·licitud es registra en nom d'una altra persona (`others`: qui la registra i la persona
    * sol·licitant), compta el càrrec més alt de tots dos.
    */
-  getInitialStatus(submitter: User | undefined, areaId?: string, others: (User | undefined)[] = []): RequestStatus {
+  getInitialStatus(
+    submitter: User | undefined,
+    areaId?: string,
+    others: (User | undefined)[] = [],
+    requesters: (User | undefined)[] = []
+  ): RequestStatus {
     const order: RequestStatus[] = ['pendent_coordinacio', 'pendent_direccio', 'pendent_finances', 'aprovada'];
+    // `requesters`: persona sol·licitant que no és qui envia. El seu càrrec estalvia validacions d'àrea,
+    // però mai l'aprovació de Finances (equivalent a capAtFinances de firestore.rules)
+    const capped = requesters.map(u => {
+      const s = this.getInitialStatusFor(u, areaId);
+      return s === 'aprovada' ? 'pendent_finances' : s;
+    });
     return [submitter, ...others]
       .map(u => this.getInitialStatusFor(u, areaId))
+      .concat(capped)
       .reduce((best, s) => (order.indexOf(s) > order.indexOf(best) ? s : best), 'pendent_coordinacio' as RequestStatus);
   },
 
@@ -109,7 +121,7 @@ export const workflowService = {
    * esmenar/enviar (sol·licitant), validar (N2/N3/N4), emetre la comanda (N5),
    * confirmar la recepció (responsable del centre) o conformar la factura (Comptabilitat).
    */
-  isTaskOwner(user: User | undefined, request: PurchaseRequest, centerResponsibleEmails: string[] = []): boolean {
+  isTaskOwner(user: User | undefined, request: PurchaseRequest, centerResponsibleEmails: string[] = [], allUsers?: User[]): boolean {
     if (!user) return false;
     switch (request.status) {
       case 'esborrany':
@@ -119,9 +131,13 @@ export const workflowService = {
       case 'pendent_coordinacio':
       case 'pendent_direccio':
       case 'pendent_finances':
-        return (this.getEligibleApprovers(request, [user])?.users.length ?? 0) > 0;
+        // Amb la llista completa d'usuaris s'aplica la cobertura (p. ex. la direcció si l'àrea no té N2)
+        return allUsers
+          ? !!this.getEligibleApprovers(request, allUsers)?.users.some(u => u.id === user.id)
+          : (this.getEligibleApprovers(request, [user], [], false)?.users.length ?? 0) > 0;
       case 'aprovada':
-        return user.role === 'admin_compres';
+        return user.role === 'admin_compres'
+          || (!!allUsers && !allUsers.some(u => u.active !== false && u.role === 'admin_compres') && levelOf(user) === 4);
       case 'comanda_emesa':
         return centerResponsibleEmails.map(lower).includes(lower(user.email));
       case 'rebuda':
@@ -212,8 +228,9 @@ export const workflowService = {
         return request.createdByUserId === user.id || request.requestingTechnicianId === user.id;
       
       case 'pendent_coordinacio':
-        // 1r PAS D'APROVACIÓ: Només N2 (Coordinació) de la mateixa àrea que la compra
-        return (userLevel === 2 || userRole === 'coordinacio') && requestArea === userArea;
+        // 1r PAS D'APROVACIÓ: N2 (Coordinació) de la mateixa àrea; també la Direcció d'Àrea (N3),
+        // que el pot cobrir (p. ex. àrees sense coordinació activa)
+        return (userLevel === 2 || userRole === 'coordinacio' || userLevel === 3 || userRole === 'direccio_area') && requestArea === userArea;
       
       case 'pendent_direccio':
         // 2n PAS D'APROVACIÓ: Només N3 (Direcció d'Àrea) de la mateixa àrea que la compra
@@ -314,12 +331,11 @@ export const workflowService = {
       activeUsers.filter(u => u.role === role).forEach(u => add(u.email, data, u.id));
     };
     const addApprovers = (status: RequestStatus) => {
-      if (status === 'aprovada') {
-        addRole('admin_compres', { template: 'task', task: 'emit_order', roleName: PHASE_ROLE_NAMES.aprovada });
-        return;
-      }
+      // Inclou la cobertura: direcció si l'àrea no té coordinació, Gerència si no té direcció,
+      // Finances si no hi ha cap persona de Compres activa
       const approvers = this.getEligibleApprovers({ ...request, status }, allUsers);
-      approvers?.users.forEach(u => add(u.email, { template: 'task', task: 'approve', roleName: PHASE_ROLE_NAMES[status] }, u.id));
+      const task = status === 'aprovada' ? 'emit_order' : 'approve';
+      approvers?.users.forEach(u => add(u.email, { template: 'task', task, roleName: approvers.roleName || PHASE_ROLE_NAMES[status] }, u.id));
     };
 
     switch (event) {
@@ -353,6 +369,8 @@ export const workflowService = {
       case 'retornada_esmena':
       case 'rebutjada':
         addRequester({ template: 'status' });
+        // Si la comanda ja s'havia emès, Compres ho ha de saber (pot caldre anul·lar-la amb el proveïdor)
+        if (request.orderIssuedAt) addRole('admin_compres', { template: 'status' });
         break;
       case 'incidencia':
         addRole('admin_compres', { template: 'status' });
@@ -386,7 +404,7 @@ export const workflowService = {
    * Identifica les persones i equips concrets amb facultat d'aprovació per a una sol·licitud
    * basant-se estrictament en l'àrea d'adscripció i el nivell jeràrquic del treballador.
    */
-  getEligibleApprovers(request: PurchaseRequest, allUsers: User[], centerResponsibleEmails: string[] = []): {
+  getEligibleApprovers(request: PurchaseRequest, allUsers: User[], centerResponsibleEmails: string[] = [], withCover = true): {
     roleName: string;
     scopeDescription: string;
     users: User[];
@@ -404,6 +422,20 @@ export const workflowService = {
           const uArea = normalizeAreaId(u.areaId);
           return (uLevel === 2 || u.role === 'coordinacio') && uArea === requestArea;
         });
+        // Àrea sense coordinació activa: valida la Direcció d'Àrea
+        if (withCover && matching.length === 0) {
+          const directors = activeUsers.filter(u =>
+            (levelOf(u) === 3 || u.role === 'direccio_area') && normalizeAreaId(u.areaId) === requestArea);
+          if (directors.length > 0) {
+            return {
+              roleName: `Direcció d'Àrea (N3) · ${areaName}`,
+              scopeDescription: `Sense coordinació activa a ${areaName}: valida la direcció de l'àrea`,
+              users: directors,
+              hasCover: true,
+              levelNumber: 3
+            };
+          }
+        }
         return {
           roleName: `Coordinació (N2) · ${areaName}`,
           scopeDescription: `Coordinadors/es de Nivell 2 adscrits a ${areaName}`,
@@ -418,6 +450,19 @@ export const workflowService = {
           const uArea = normalizeAreaId(u.areaId);
           return (uLevel === 3 || u.role === 'direccio_area') && uArea === requestArea;
         });
+        // Àrea sense direcció activa: ho cobreix Gerència (supervisió global)
+        if (withCover && matching.length === 0) {
+          const managers = activeUsers.filter(u => levelOf(u) === 6 || u.role === 'gerencia');
+          if (managers.length > 0) {
+            return {
+              roleName: `Gerència (N6) · cobertura de ${areaName}`,
+              scopeDescription: `Sense direcció d'àrea activa a ${areaName}: valida Gerència`,
+              users: managers,
+              hasCover: true,
+              levelNumber: 6
+            };
+          }
+        }
         return {
           roleName: `Direcció d'Àrea (N3) · ${areaName}`,
           scopeDescription: `Directors/es de Nivell 3 adscrits a ${areaName}`,
@@ -440,12 +485,13 @@ export const workflowService = {
         };
       }
       case 'aprovada': {
-        const matching = activeUsers.filter(u => {
-          const uLevel = u.hierarchyLevel || getHierarchyRole(u.role).level;
-          return uLevel === 4 || u.role === 'finances' || workflowService.isWorkflowSupervisor(u);
-        });
+        // Emet la comanda Administració de Compres (N5); si no n'hi ha cap d'activa, Finances (N4)
+        const compres = activeUsers.filter(u => u.role === 'admin_compres');
+        const matching = compres.length > 0
+          ? compres
+          : activeUsers.filter(u => levelOf(u) === 4 || u.role === 'finances');
         return {
-          roleName: `Administració de Compres / Finances (N4-N5)`,
+          roleName: compres.length > 0 ? `Administració de Compres (N5)` : `Finances (N4) · sense Compres actiu`,
           scopeDescription: `Responsables de tramitació i emissió de comandes formals`,
           users: matching,
           hasCover: matching.length > 0,

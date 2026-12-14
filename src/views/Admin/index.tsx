@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Users, GitMerge, Bell, FileSpreadsheet, Settings, ShieldCheck, Building2 } from 'lucide-react';
+import { Users, GitMerge, Bell, FileSpreadsheet, Settings, ShieldCheck, Building2, Wrench } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { TabButton } from './TabButton';
 import { UsersManager } from './UsersManager';
@@ -9,8 +9,9 @@ import { FlowsManager } from './FlowsManager';
 import { NotificationsManager } from './NotificationsManager';
 import { ImportsManager } from './ImportsManager';
 import { SuperManager } from './SuperManager';
+import { DataMaintenance } from './DataMaintenance';
 
-type AdminTab = 'users' | 'areas' | 'hierarchy' | 'flows' | 'notifications' | 'imports' | 'super';
+type AdminTab = 'users' | 'areas' | 'hierarchy' | 'flows' | 'notifications' | 'imports' | 'super' | 'maintenance';
 
 export default function AdminPanel() {
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
@@ -31,6 +32,8 @@ export default function AdminPanel() {
         return <ImportsManager />;
       case 'super':
         return <SuperManager />;
+      case 'maintenance':
+        return <DataMaintenance />;
       default:
         return <UsersManager />;
     }
@@ -95,6 +98,14 @@ export default function AdminPanel() {
               onClick={() => setActiveTab('super')} 
               icon={<ShieldCheck size={16} />}
               label="Super"
+            />
+          )}
+          {isSuper && (
+            <TabButton 
+              active={activeTab === 'maintenance'} 
+              onClick={() => setActiveTab('maintenance')} 
+              icon={<Wrench size={16} />}
+              label="Manteniment"
             />
           )}
         </div>

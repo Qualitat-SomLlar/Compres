@@ -3,6 +3,16 @@ import { db } from '../lib/firebase';
 import { Attachment, AttachmentCategory } from '../types';
 
 /**
+ * Mida màxima d'un adjunt: 750 KB (768.000 bytes).
+ * El fitxer es desa en Base64 dins d'un document de Firestore, i el Base64 ocupa ~4/3 de l'original:
+ * 768.000 bytes -> ~1.024.000 caràcters. El límit d'un document de Firestore és 1 MiB (1.048.576 bytes),
+ * de manera que queden ~24 KB de marge per a la resta de camps (nom, categoria, autoria, dates...).
+ * Font única del límit: la fan servir tant aquest servei com el component FileUploader.
+ */
+export const MAX_ATTACHMENT_BYTES = 750 * 1024; // 768.000 bytes
+export const MAX_ATTACHMENT_LABEL = '750 KB';
+
+/**
  * Funció auxiliar per convertir un File a Base64 data URL
  */
 const fileToBase64 = (file: File): Promise<string> => {
@@ -29,11 +39,10 @@ export const fileService = {
     userId: string, 
     userName: string
   ): Promise<Attachment> {
-    // Límit recomanat per a documents en Firestore (Firestore admet documents de fins a 1MB)
-    const MAX_FILE_SIZE = 750 * 1024; // 750 KB
-    if (file.size > MAX_FILE_SIZE) {
+    // Límit compartit amb FileUploader (vegeu MAX_ATTACHMENT_BYTES)
+    if (file.size > MAX_ATTACHMENT_BYTES) {
       const sizeKB = Math.round(file.size / 1024);
-      throw new Error(`El fitxer "${file.name}" és massa pesat (${sizeKB} KB). El límit per document al sistema és de 750 KB. Si us plau, comprimeix el PDF o la imatge.`);
+      throw new Error(`El fitxer "${file.name}" és massa pesat (${sizeKB} KB). El límit per document al sistema és de ${MAX_ATTACHMENT_LABEL}. Si us plau, comprimeix el PDF o la imatge.`);
     }
 
     const base64Data = await fileToBase64(file);

@@ -8,10 +8,12 @@ import { useRequests } from '../../hooks/useRequests';
 import { activityService } from '../../services/activityService';
 import toast from 'react-hot-toast';
 import { cn } from '../../lib/utils';
-import { normalizeAreaId } from '../../constants';
+import { normalizeAreaId, getHierarchyRole } from '../../constants';
 import { HierarchyLevel, User } from '../../types';
 
 type SortKey = 'name' | 'area' | 'level' | 'scope' | 'status';
+
+const MANAGE_BLOCKED_REASON = "No pots modificar ni eliminar perfils de superadministració ni persones amb un nivell jeràrquic superior al teu.";
 
 export function UsersManager() {
   const { user: currentUser } = useAuth();
@@ -31,19 +33,43 @@ export function UsersManager() {
   const [sortKey, setSortKey] = useState<SortKey>('name');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
 
+  // Permisos de la persona administradora actual (les regles de seguretat apliquen el mateix criteri)
+  const currentLevel = currentUser ? (currentUser.hierarchyLevel || getHierarchyRole(currentUser.role).level) : 0;
+  const isCurrentSuperadmin = !!currentUser && (
+    currentUser.role === 'superadmin' || String(currentUser.role) === 'admin' || currentLevel === 99
+  );
+  const levelOf = (u: User) => u.hierarchyLevel || dynamicGetHierarchyRole(u.role).level;
+  const isSelf = (u?: User | null) => !!currentUser && !!u && (
+    currentUser.id === u.id ||
+    (!!currentUser.email && !!u.email && currentUser.email.toLowerCase() === u.email.toLowerCase())
+  );
+  const canManageUser = (u: User) =>
+    isCurrentSuperadmin || !(u.role === 'superadmin' || levelOf(u) === 99 || levelOf(u) > currentLevel);
+  // Nivells que la persona actual pot atorgar
+  const grantableLevels = hierarchyLevels.filter(l =>
+    isCurrentSuperadmin || (l.key !== 'superadmin' && l.level !== 99 && l.level <= currentLevel)
+  );
+  const editingSelf = isSelf(selectedUser);
+
   const linkedRequests = useMemo(() => {
     if (!userToDelete) return [];
-    return requests.filter(r => 
-      r.createdByUserId === userToDelete.id || 
-      r.requestingTechnicianId === userToDelete.id ||
-      (r.requestingTechnician && r.requestingTechnician.toLowerCase() === userToDelete.name?.toLowerCase()) ||
-      (r.createdBy && r.createdBy.toLowerCase() === userToDelete.name?.toLowerCase())
-    );
+    return requests.filter(r => {
+      // Camps antics (requestingTechnician / createdBy) que poden existir en sol·licituds històriques
+      const legacy = r as unknown as { requestingTechnician?: string; createdBy?: string };
+      return r.createdByUserId === userToDelete.id ||
+        r.requestingTechnicianId === userToDelete.id ||
+        (!!legacy.requestingTechnician && legacy.requestingTechnician.toLowerCase() === userToDelete.name?.toLowerCase()) ||
+        (!!legacy.createdBy && legacy.createdBy.toLowerCase() === userToDelete.name?.toLowerCase());
+    });
   }, [requests, userToDelete]);
 
   const handleInitiateDelete = (targetUser: User) => {
     if (currentUser?.id === targetUser.id || (currentUser?.email && targetUser.email && currentUser.email.toLowerCase() === targetUser.email.toLowerCase())) {
       toast.error("No pots eliminar el teu propi compte d'usuari.");
+      return;
+    }
+    if (!canManageUser(targetUser)) {
+      toast.error(MANAGE_BLOCKED_REASON);
       return;
     }
     setUserToDelete(targetUser);
@@ -73,7 +99,7 @@ export function UsersManager() {
       setUserToDelete(null);
     } catch (err: any) {
       console.error("Error eliminant usuari:", err);
-      toast.error(`Error al eliminar: ${err?.message || 'Permisos insuficients o error del servidor'}`);
+      toast.error(`Error en eliminar: ${err?.message || 'Permisos insuficients o error del servidor'}`);
     } finally {
       setIsDeleting(false);
     }
@@ -101,7 +127,7 @@ export function UsersManager() {
       setUserToDelete(null);
     } catch (err: any) {
       console.error("Error desactivant usuari:", err);
-      toast.error(`Error al desactivar: ${err?.message || 'Error del servidor'}`);
+      toast.error(`Error en desactivar: ${err?.message || 'Error del servidor'}`);
     } finally {
       setIsDeleting(false);
     }
@@ -187,6 +213,18 @@ export function UsersManager() {
     const selectedLevel = matchedLevelConfig.level as HierarchyLevel;
     const shouldSendWelcome = formData.get('sendWelcomeEmail') === 'on';
 
+    if (selectedUser && !canManageUser(selectedUser)) {
+      toast.error(MANAGE_BLOCKED_REASON);
+      setIsSaving(false);
+      return;
+    }
+    // Quan s'edita el propi perfil el nivell queda bloquejat (camp desactivat, que no viatja al formulari)
+    if (!editingSelf && !grantableLevels.some(l => l.key === matchedLevelConfig.key)) {
+      toast.error("No pots assignar un nivell jeràrquic superior al teu ni el de superadministració.");
+      setIsSaving(false);
+      return;
+    }
+
     const data = {
       name: formData.get('name') as string,
       email: formData.get('email') as string,
@@ -202,7 +240,9 @@ export function UsersManager() {
 
     try {
       if (selectedUser) {
-        await updateUser(selectedUser.id, data);
+        // Ningú no pot canviar el seu propi nivell, rol ni estat d'activació
+        const { role: _role, hierarchyLevel: _level, active: _active, ...selfEditableData } = data;
+        await updateUser(selectedUser.id, editingSelf ? selfEditableData : data);
         activityService.logAdminAction(
           currentUser!,
           'user_updated',
@@ -243,7 +283,7 @@ export function UsersManager() {
       setIsModalOpen(false);
     } catch (err) {
       console.error(err);
-      toast.error("Error al desar les dades");
+      toast.error("Error en desar les dades");
     } finally {
       setIsSaving(false);
     }
@@ -269,7 +309,7 @@ export function UsersManager() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-2">
           <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
-            <Users size={14} className="text-brand-primary" /> Total Treballadors
+            <Users size={14} className="text-brand-primary" /> Total Persones Treballadores
           </p>
           <p className="text-2xl font-black text-white">{activeUsersCount} <span className="text-xs text-slate-500 font-normal">actius</span></p>
         </div>
@@ -278,14 +318,14 @@ export function UsersManager() {
           <p className="text-[10px] font-black text-amber-500 uppercase tracking-widest flex items-center gap-2">
             <ShieldCheck size={14} /> Nivell 2 · Coordinació
           </p>
-          <p className="text-2xl font-black text-white">{coordinatorsCount} <span className="text-xs text-slate-500 font-normal">coordinadors</span></p>
+          <p className="text-2xl font-black text-white">{coordinatorsCount} <span className="text-xs text-slate-500 font-normal">persones coordinadores</span></p>
         </div>
 
         <div className="p-5 rounded-2xl bg-orange-500/[0.03] border border-orange-500/20 space-y-2">
           <p className="text-[10px] font-black text-orange-500 uppercase tracking-widest flex items-center gap-2">
             <ShieldCheck size={14} /> Nivell 3 · Direcció Àrea
           </p>
-          <p className="text-2xl font-black text-white">{directorsCount} <span className="text-xs text-slate-500 font-normal">directors</span></p>
+          <p className="text-2xl font-black text-white">{directorsCount} <span className="text-xs text-slate-500 font-normal">direccions</span></p>
         </div>
 
         <div className="p-5 rounded-2xl bg-purple-500/[0.03] border border-purple-500/20 space-y-2">
@@ -361,7 +401,7 @@ export function UsersManager() {
             {filteredUsers.length === 0 ? (
               <tr>
                 <td colSpan={6} className="py-12 text-center text-xs text-slate-500 font-bold">
-                  No s'han trobat treballadors amb els filtres seleccionats
+                  No s'han trobat persones treballadores amb els filtres seleccionats
                 </td>
               </tr>
             ) : (
@@ -417,7 +457,7 @@ export function UsersManager() {
                       </span>
                     </td>
                     <td className="py-4 text-right">
-                      <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="flex items-center justify-end gap-2 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                         <button 
                           onClick={async () => {
                             try {
@@ -426,7 +466,7 @@ export function UsersManager() {
                               toast.success(`Correu d'accés enviat a ${u.email}!`, { id: `send-mail-${u.id}` });
                             } catch (err) {
                               console.error(err);
-                              toast.error(`Error al enviar el correu`, { id: `send-mail-${u.id}` });
+                              toast.error(`Error en enviar el correu`, { id: `send-mail-${u.id}` });
                             }
                           }}
                           className="p-2 hover:bg-emerald-500/10 rounded-lg text-slate-400 hover:text-emerald-400 transition-colors"
@@ -436,15 +476,19 @@ export function UsersManager() {
                         </button>
                         <button 
                           onClick={() => { setSelectedUser(u); setIsModalOpen(true); }}
-                          className="p-2 hover:bg-white/5 rounded-lg text-slate-400 hover:text-brand-primary transition-colors"
-                          title="Editar treballador/a"
+                          disabled={!canManageUser(u)}
+                          className="p-2 hover:bg-white/5 rounded-lg text-slate-400 hover:text-brand-primary transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                          title={canManageUser(u) ? "Editar treballador/a" : MANAGE_BLOCKED_REASON}
+                          aria-label={`Editar ${u.name}`}
                         >
                           <Edit2 size={14} />
                         </button>
                         <button 
                           onClick={() => handleInitiateDelete(u)}
-                          className="p-2 hover:bg-red-500/10 rounded-lg text-slate-400 hover:text-red-400 transition-colors"
-                          title="Eliminar treballador/a"
+                          disabled={!canManageUser(u) || isSelf(u)}
+                          className="p-2 hover:bg-red-500/10 rounded-lg text-slate-400 hover:text-red-400 transition-colors disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                          title={isSelf(u) ? "No pots eliminar el teu propi compte" : canManageUser(u) ? "Eliminar treballador/a" : MANAGE_BLOCKED_REASON}
+                          aria-label={`Eliminar ${u.name}`}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -526,7 +570,7 @@ export function UsersManager() {
                         </option>
                       ))}
                     </select>
-                    <p className="text-[9px] text-slate-500 italic">Departament al qual pertany el treballador/a</p>
+                    <p className="text-[9px] text-slate-500 italic">Departament al qual pertany la persona treballadora</p>
                   </div>
 
                   {/* Dada 2: Nivell Jeràrquic */}
@@ -543,15 +587,19 @@ export function UsersManager() {
                         setFormRoleKey(e.target.value);
                         if (cfg) setFormLevel(cfg.level as HierarchyLevel);
                       }}
-                      className="input-field text-xs font-bold"
+                      disabled={editingSelf}
+                      title={editingSelf ? "No pots canviar el teu propi nivell jeràrquic" : undefined}
+                      className="input-field text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed"
                     >
-                      {hierarchyLevels.map(l => (
+                      {(editingSelf ? hierarchyLevels : grantableLevels).map(l => (
                         <option key={l.key || l.level} value={l.key}>
                           {l.code} - {l.label} {l.active === false ? '(Inactiu)' : ''}
                         </option>
                       ))}
                     </select>
-                    <p className="text-[9px] text-slate-500 italic">Funció i potestat en el circuit de compres</p>
+                    <p className="text-[9px] text-slate-500 italic">
+                      {editingSelf ? 'No pots modificar el teu propi nivell jeràrquic' : 'Funció i potestat en el circuit de compres'}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -579,17 +627,17 @@ export function UsersManager() {
                       <div className="p-3 bg-black/40 rounded-xl border border-white/5 text-[11px] text-slate-300">
                         {formLevel === 1 && (
                           <span>
-                            Com a <strong>Sol·licitant (N1)</strong> de <strong>{selectedAreaName}</strong>, generarà sol·licituds vinculades a aquesta àrea. El primer que haurà d'aprovar-les serà el <strong>Coordinador/a (N2)</strong> de <strong>{selectedAreaName}</strong>.
+                            Com a <strong>Sol·licitant (N1)</strong> de <strong>{selectedAreaName}</strong>, generarà sol·licituds vinculades a aquesta àrea. La primera aprovació correspondrà a la <strong>Coordinació (N2)</strong> de <strong>{selectedAreaName}</strong>.
                           </span>
                         )}
                         {formLevel === 2 && (
                           <span>
-                            Com a <strong>Coordinació (N2)</strong> de <strong>{selectedAreaName}</strong>, serà el <strong>1r aprovador</strong> de totes les demandes fetes pels sol·licitants (N1) exclusivament de <strong>{selectedAreaName}</strong>. No rebrà sol·licituds d'altres àrees.
+                            Com a <strong>Coordinació (N2)</strong> de <strong>{selectedAreaName}</strong>, farà la <strong>1a aprovació</strong> de totes les demandes de les persones sol·licitants (N1) exclusivament de <strong>{selectedAreaName}</strong>. No rebrà sol·licituds d'altres àrees.
                           </span>
                         )}
                         {formLevel === 3 && (
                           <span>
-                            Com a <strong>Direcció (N3)</strong> de <strong>{selectedAreaName}</strong>, serà el <strong>2n aprovador</strong> de les despeses de <strong>{selectedAreaName}</strong> un cop validades pel seu coordinador/a.
+                            Com a <strong>Direcció (N3)</strong> de <strong>{selectedAreaName}</strong>, farà la <strong>2a aprovació</strong> de les despeses de <strong>{selectedAreaName}</strong> un cop validades per la Coordinació.
                           </span>
                         )}
                         {formLevel === 4 && (
@@ -624,7 +672,9 @@ export function UsersManager() {
                     type="checkbox" 
                     name="active" 
                     defaultChecked={selectedUser ? selectedUser.active !== false : true}
-                    className="w-4 h-4 rounded border-white/10 bg-white/5 text-brand-primary focus:ring-0" 
+                    disabled={editingSelf}
+                    title={editingSelf ? "No pots desactivar el teu propi compte" : undefined}
+                    className="w-4 h-4 rounded border-white/10 bg-white/5 text-brand-primary focus:ring-0 disabled:opacity-60" 
                   />
                   <span className="text-xs text-slate-300 font-bold">Compte Actiu</span>
                 </label>
@@ -655,7 +705,7 @@ export function UsersManager() {
                     </span>
                   </label>
                   <p className="text-[10px] text-slate-400 pl-7 leading-relaxed">
-                    El treballador rebrà una notificació automàtica per correu electrònic amb la seva àrea, rol assignat i un botó directe per accedir a la plataforma amb el seu compte de Microsoft (@somllar.cat).
+                    La persona treballadora rebrà una notificació automàtica per correu electrònic amb la seva àrea, rol assignat i un botó directe per accedir a la plataforma amb el seu compte de Microsoft (@somllar.cat).
                   </p>
                 </div>
               ) : (
@@ -675,7 +725,7 @@ export function UsersManager() {
                         toast.success(`Correu d'accés enviat a ${selectedUser.email}!`, { id: `send-welcome-${selectedUser.id}` });
                       } catch (err) {
                         console.error(err);
-                        toast.error("Error al enviar el correu", { id: `send-welcome-${selectedUser.id}` });
+                        toast.error("Error en enviar el correu", { id: `send-welcome-${selectedUser.id}` });
                       }
                     }}
                     className="text-[10px] font-bold text-emerald-400 hover:text-emerald-300 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 hover:bg-emerald-500/20 transition-all"
@@ -687,7 +737,7 @@ export function UsersManager() {
               )}
 
               <div className="flex items-center gap-3 pt-2">
-                {selectedUser && (
+                {selectedUser && !editingSelf && canManageUser(selectedUser) && (
                   <button 
                     type="button" 
                     onClick={() => handleInitiateDelete(selectedUser)}
@@ -777,7 +827,7 @@ export function UsersManager() {
                     <AlertCircle size={18} className="text-amber-400 shrink-0 mt-0.5" />
                     <div className="space-y-1">
                       <p className="text-xs font-bold text-amber-200">
-                        Aquest treballador té {linkedRequests.length} {linkedRequests.length === 1 ? 'sol·licitud de compra vinculada' : 'sol·licituds de compra vinculades'}
+                        Aquesta persona té {linkedRequests.length} {linkedRequests.length === 1 ? 'sol·licitud de compra vinculada' : 'sol·licituds de compra vinculades'}
                       </p>
                       <p className="text-[11px] text-slate-300 leading-relaxed">
                         Si elimines el registre definitivament de la base de dades, es podria perdre la referència de l'autor en els informes històrics d'aquestes compres.
@@ -785,7 +835,7 @@ export function UsersManager() {
                     </div>
                   </div>
                   <div className="pt-2 border-t border-amber-500/20 text-[11px] text-slate-300 leading-relaxed">
-                    Et recomanem <strong>desactivar el compte</strong> en lloc d'eliminar-lo: el treballador no podrà accedir ni crear sol·licituds noves, però es mantindrà l'historial intacte.
+                    Et recomanem <strong>desactivar el compte</strong> en lloc d'eliminar-lo: la persona no podrà accedir ni crear sol·licituds noves, però es mantindrà l'historial intacte. Tingues en compte que eliminar la fitxa no bloqueja l'accés: en el pròxim inici de sessió es tornaria a registrar com a N1 · Sol·licitant.
                   </div>
                 </div>
               ) : (
@@ -794,7 +844,10 @@ export function UsersManager() {
                     Estàs a punt d'eliminar de forma permanent el registre de <strong>{userToDelete.name}</strong> ({userToDelete.email}).
                   </p>
                   <p className="text-[11px] text-red-400 font-bold">
-                    Aquesta acció no es pot desfer i s'eliminaran els seus permisos i dades d'adscripció.
+                    Aquesta acció no es pot desfer: s'esborrarà la fitxa amb l'àrea i el nivell jeràrquic assignats.
+                  </p>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Atenció: eliminar la fitxa <strong>no bloqueja l'accés</strong>. Si la persona torna a iniciar sessió amb el seu compte de Microsoft, es tornarà a registrar automàticament com a <strong>N1 · Sol·licitant</strong>. Si vols impedir-ne l'accés, et recomanem <strong>desactivar el compte</strong>.
                   </p>
                 </div>
               )}
@@ -810,7 +863,7 @@ export function UsersManager() {
                   Cancel·lar
                 </button>
 
-                {linkedRequests.length > 0 && userToDelete.active !== false && (
+                {userToDelete.active !== false && (
                   <button
                     type="button"
                     onClick={handleDeactivateInstead}
